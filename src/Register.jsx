@@ -17,11 +17,11 @@ function Register() {
     item => item.name.toLowerCase().replaceAll(' ', '-') === teamSlug
   )
 
-  const [owner, setOwner] = useState('')
+  const [owner, setOwner] = useState(team?.owner || '')
   const [mobile, setMobile] = useState('')
-  const [registeredOwner, setRegisteredOwner] = useState('')
-  const [existingPlayers, setExistingPlayers] = useState([])
+  const [secretCode, setSecretCode] = useState('')
 
+  const [existingPlayers, setExistingPlayers] = useState([])
   const [players, setPlayers] = useState([
     { id: 1, name: '', jerseyNumber: '' }
   ])
@@ -33,14 +33,25 @@ function Register() {
   const [initialLoading, setInitialLoading] = useState(true)
   const [success, setSuccess] = useState('')
   const [error, setError] = useState('')
+  const [lockSeconds, setLockSeconds] = useState(0)
 
-  const isRegistered = Boolean(registeredOwner)
+  const isRegistered = existingPlayers.length > 0
   const remainingSlots = MAX_PLAYERS - existingPlayers.length
+
+  useEffect(() => {
+    if (lockSeconds <= 0) return
+
+    const timer = setInterval(() => {
+      setLockSeconds(previous => Math.max(0, previous - 1))
+    }, 1000)
+
+    return () => clearInterval(timer)
+  }, [lockSeconds > 0])
 
   async function loadPlayers() {
     const { data: teamData, error: teamError } = await supabase
       .from('teams')
-      .select('id, owner_name')
+      .select('id')
       .eq('slug', teamSlug)
       .maybeSingle()
 
@@ -58,11 +69,6 @@ function Register() {
     const savedPlayers = playerData || []
 
     setExistingPlayers(savedPlayers)
-    setRegisteredOwner(teamData.owner_name || '')
-
-    if (teamData.owner_name) {
-      setOwner(teamData.owner_name)
-    }
 
     setPlayers(
       savedPlayers.length < MAX_PLAYERS
@@ -77,6 +83,7 @@ function Register() {
     async function loadRegistration() {
       setInitialLoading(true)
       setError('')
+      setVerified(false)
 
       try {
         await loadPlayers()
@@ -87,7 +94,11 @@ function Register() {
       }
     }
 
-    if (teamSlug) loadRegistration()
+    if (teamSlug && team) {
+      loadRegistration()
+    } else {
+      setInitialLoading(false)
+    }
   }, [teamSlug])
 
   const updatePlayer = (id, field, value) => {
@@ -122,46 +133,63 @@ function Register() {
   }
 
   const verifyOwner = async () => {
+    if (loading || lockSeconds > 0) return
+
     setError('')
     setSuccess('')
 
-    if (!mobile.trim()) {
-      setError('Please enter your registered mobile number.')
+    if (!owner.trim()) {
+      setError('Please enter team owner name.')
       return
     }
 
-    if (existingPlayers.length === 0) {
-      setError('No player found in this team. Please contact the tournament administrator.')
+    const mobileDigits = mobile.replace(/\D/g, '')
+
+    if (mobileDigits.length < 10 || mobileDigits.length > 15) {
+      setError('Please enter a valid registered mobile number.')
+      return
+    }
+
+    if (!/^[0-9]{4}$/.test(secretCode)) {
+      setError('Secret code must contain exactly 4 digits.')
       return
     }
 
     setLoading(true)
 
     try {
-      const player = existingPlayers[0]
-
-      const { error: verifyError } = await supabase.rpc(
-        'manage_team_players',
+      const { data, error: verifyError } = await supabase.rpc(
+        'verify_team_owner_public',
         {
           p_team_slug: teamSlug,
-          p_owner_mobile: mobile,
-          p_action: 'update',
-          p_player_id: player.id,
-          p_player_name: player.name,
-          p_jersey_number:
-            player.jersey_number === null
-              ? null
-              : String(player.jersey_number)
+          p_owner_name: owner.trim(),
+          p_owner_mobile: mobileDigits,
+          p_secret_code: secretCode
         }
       )
 
       if (verifyError) throw verifyError
 
+      if (!data?.success) {
+        setVerified(false)
+        setError('Owner verification failed.')
+
+        const retrySeconds = Number(data?.retry_after_seconds || 0)
+
+        if (retrySeconds > 0) {
+          setLockSeconds(retrySeconds)
+        } else if (data?.message?.includes('wait 15 seconds')) {
+          setLockSeconds(15)
+        }
+
+        return
+      }
+
       setVerified(true)
-      setSuccess('Mobile number verified. You can now manage your team players.')
+      setSuccess('Owner verified successfully! You can now manage your team.')
     } catch (err) {
       setVerified(false)
-      setError(err.message || 'Mobile verification failed.')
+      setError(err.message || 'Owner verification failed.')
     } finally {
       setLoading(false)
     }
@@ -169,7 +197,6 @@ function Register() {
 
   const savePlayer = async player => {
     const edited = editPlayers[player.id]
-
     if (!edited) return
 
     const name = (edited.name ?? player.name).trim()
@@ -193,10 +220,12 @@ function Register() {
 
     try {
       const { error: updateError } = await supabase.rpc(
-        'manage_team_players',
+        'manage_team_players_secure',
         {
           p_team_slug: teamSlug,
-          p_owner_mobile: mobile,
+          p_owner_name: owner.trim(),
+          p_owner_mobile: mobile.replace(/\D/g, ''),
+          p_secret_code: secretCode,
           p_action: 'update',
           p_player_id: player.id,
           p_player_name: name,
@@ -221,11 +250,9 @@ function Register() {
       return
     }
 
-    const confirmed = window.confirm(
-      `Are you sure you want to delete ${player.name}?`
-    )
-
-    if (!confirmed) return
+    if (!window.confirm(`Are you sure you want to delete ${player.name}?`)) {
+      return
+    }
 
     setLoading(true)
     setError('')
@@ -233,10 +260,12 @@ function Register() {
 
     try {
       const { error: deleteError } = await supabase.rpc(
-        'manage_team_players',
+        'manage_team_players_secure',
         {
           p_team_slug: teamSlug,
-          p_owner_mobile: mobile,
+          p_owner_name: owner.trim(),
+          p_owner_mobile: mobile.replace(/\D/g, ''),
+          p_secret_code: secretCode,
           p_action: 'delete',
           p_player_id: player.id
         }
@@ -256,10 +285,7 @@ function Register() {
   const moveExistingPlayer = async (index, direction) => {
     const newIndex = index + direction
 
-    if (
-      newIndex < 0 ||
-      newIndex >= existingPlayers.length
-    ) return
+    if (newIndex < 0 || newIndex >= existingPlayers.length) return
 
     const currentPlayer = existingPlayers[index]
     const targetPlayer = existingPlayers[newIndex]
@@ -270,10 +296,12 @@ function Register() {
 
     try {
       const { error: reorderError } = await supabase.rpc(
-        'manage_team_players',
+        'manage_team_players_secure',
         {
           p_team_slug: teamSlug,
-          p_owner_mobile: mobile,
+          p_owner_name: owner.trim(),
+          p_owner_mobile: mobile.replace(/\D/g, ''),
+          p_secret_code: secretCode,
           p_action: 'reorder',
           p_player_id: currentPlayer.id,
           p_new_batting_order:
@@ -300,20 +328,8 @@ function Register() {
     setError('')
     setSuccess('')
 
-    if (!owner.trim() || !mobile.trim()) {
-      setError('Please enter owner name and mobile number.')
-      return
-    }
-
-    const mobileDigits = mobile.replace(/\D/g, '')
-
-    if (mobileDigits.length < 10 || mobileDigits.length > 15) {
-      setError('Please enter a valid mobile number.')
-      return
-    }
-
-    if (isRegistered && !verified) {
-      setError('Please verify your registered mobile number first.')
+    if (!verified) {
+      setError('Please verify owner details first.')
       return
     }
 
@@ -385,11 +401,12 @@ function Register() {
 
     try {
       const { data, error: registrationError } = await supabase.rpc(
-        'register_team',
+        'register_team_secure',
         {
           p_team_slug: teamSlug,
           p_owner_name: owner.trim(),
-          p_owner_mobile: mobile,
+          p_owner_mobile: mobile.replace(/\D/g, ''),
+          p_secret_code: secretCode,
           p_players: players.map(player => ({
             name: player.name.trim(),
             jerseyNumber: player.jerseyNumber.trim() || null
@@ -399,13 +416,10 @@ function Register() {
 
       if (registrationError) throw registrationError
 
+      const addedCount = players.length
       await loadPlayers()
 
-      setVerified(true)
-
-      setSuccess(
-        `${data?.players_added || players.length} players saved successfully!`
-      )
+      setSuccess(`${addedCount} players saved successfully!`)
     } catch (err) {
       setError(err.message || 'Registration failed. Please try again.')
     } finally {
@@ -454,45 +468,92 @@ function Register() {
             </p>
           )}
 
-          <h3 className="round-heading">Team Owner Details</h3>
+          {lockSeconds > 0 && (
+            <div
+              style={{
+                color: '#b45309',
+                background: '#fff7ed',
+                border: '1px solid #fed7aa',
+                borderRadius: 8,
+                padding: 14,
+                marginBottom: 15,
+                textAlign: 'center'
+              }}
+            >
+              <strong style={{ display: 'block', marginBottom: 6 }}>
+                Multiple attempts detected
+              </strong>
+              <span>Please wait before trying again.</span>
+              <div
+                style={{
+                  fontSize: 30,
+                  fontWeight: 'bold',
+                  marginTop: 8
+                }}
+              >
+                00:{String(lockSeconds).padStart(2, '0')}
+              </div>
+            </div>
+          )}
+
+          <h3 className="round-heading">Team Owner Verification</h3>
 
           <label>Team Owner Name</label>
           <input
             type="text"
             value={owner}
             onChange={e => setOwner(e.target.value)}
-            placeholder="Enter owner name"
+            placeholder="Enter registered owner name"
             required
-            disabled={isRegistered || loading}
+            disabled={loading || verified}
           />
 
           <label>Registered Mobile Number</label>
           <input
             type="tel"
+            inputMode="numeric"
             value={mobile}
-            onChange={e => {
-              setMobile(e.target.value)
-              setVerified(false)
-            }}
+            onChange={e =>
+              setMobile(e.target.value.replace(/[^0-9]/g, '').slice(0, 15))
+            }
             placeholder="Enter registered mobile number"
             required
             disabled={loading || verified}
           />
 
-          {isRegistered && !verified && (
+          <label>4-Digit Secret Code</label>
+          <input
+            type="password"
+            inputMode="numeric"
+            autoComplete="off"
+            maxLength={4}
+            value={secretCode}
+            onChange={e =>
+              setSecretCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))
+            }
+            placeholder="Enter 4-digit secret code"
+            required
+            disabled={loading || verified}
+          />
+
+          {!verified && (
             <button
               type="button"
               className="admin-button"
               onClick={verifyOwner}
-              disabled={loading}
+              disabled={loading || lockSeconds > 0}
             >
-              {loading ? 'Verifying...' : 'Verify Mobile & Manage Team'}
+              {loading
+                ? 'Verifying...'
+                : lockSeconds > 0
+                  ? `Wait ${lockSeconds} seconds`
+                  : 'Verify Owner & Continue'}
             </button>
           )}
 
-          {isRegistered && verified && (
+          {verified && (
             <p style={{ color: 'green', fontWeight: 'bold', marginTop: 12 }}>
-              ✓ Mobile number verified
+              ✓ Owner verified successfully
             </p>
           )}
 
@@ -592,7 +653,7 @@ function Register() {
             </>
           )}
 
-          {(!isRegistered || verified) && remainingSlots > 0 && (
+          {verified && remainingSlots > 0 && (
             <>
               <h3 className="round-heading">
                 {isRegistered ? 'Add New Players' : 'Players Registration'}

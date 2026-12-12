@@ -3,25 +3,29 @@ export const initialTeams = [
   {
     id: 1,
     name: "Bamzzi Worriors",
-    owner: "",
+    owner: "Anil Bamne",
+    ownerMobile: "+91 88792 92858",
     players: []
   },
   {
     id: 2,
     name: "Anmay Dominator",
-    owner: "",
+    owner: "Akash Patil",
+    ownerMobile: "+91 83080 91561",
     players: []
   },
   {
     id: 3,
     name: "Mangai Devi 11",
-    owner: "",
+    owner: "Mohan Kagankar",
+    ownerMobile: "+91 70575 35411",
     players: []
   },
   {
     id: 4,
     name: "Maratha Worriors",
-    owner: "",
+    owner: "Sarvesh Khangutkar",
+    ownerMobile: "+91 96898 96058",
     players: []
   }
 ]

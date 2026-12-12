@@ -567,29 +567,45 @@ tbody tr:nth-child(even) {
 .register-page .teams-section {
   max-width: 750px;
   margin: 25px auto;
+  padding: 20px;
 }
 
 .register-page .teams-section > h2 {
-  font-size: 25px;
-  margin-bottom: 10px;
+  font-size: 21px;
+  margin-bottom: 8px;
 }
 
 .register-page .teams-section > p {
   color: #64748b;
-  margin-bottom: 20px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
-/* REGISTRATION INPUT TEXT FIX */
+/* COMPACT PROFESSIONAL REGISTRATION FORM */
+
+.register-page label {
+  display: block;
+  margin-top: 12px;
+  margin-bottom: 5px;
+  color: #123f70;
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1.4;
+}
 
 .register-page input,
 .register-page input[type="text"],
-.register-page input[type="tel"] {
+.register-page input[type="tel"],
+.register-page input[type="password"] {
+  display: block;
   width: 100%;
-  padding: 12px;
-  margin-bottom: 9px;
+  height: 38px;
+  padding: 8px 10px;
+  margin-bottom: 7px;
   border: 1px solid #cbd5e1;
-  border-radius: 6px;
-  font-size: 14px;
+  border-radius: 5px;
+  font-size: 13px;
   outline: none;
   background-color: #ffffff !important;
   color: #172b4d !important;
@@ -605,7 +621,7 @@ tbody tr:nth-child(even) {
 
 .register-page input:focus {
   border-color: #0879c9;
-  box-shadow: 0 0 0 2px #dbeafe;
+  box-shadow: 0 0 0 2px rgba(8, 121, 201, 0.12);
 }
 
 .register-page input:disabled {
@@ -629,9 +645,10 @@ tbody tr:nth-child(even) {
 .register-submit {
   display: block;
   width: 100%;
-  margin-top: 25px;
-  padding: 16px;
-  font-size: 15px;
+  margin-top: 18px;
+  padding: 12px;
+  font-size: 14px;
+  border-radius: 6px;
 }
 
 .register-page .admin-player {
@@ -735,7 +752,27 @@ tbody tr:nth-child(even) {
 
   .register-page .teams-section {
     margin: 15px 10px;
-    padding: 16px;
+    padding: 14px;
+  }
+
+  .register-page .teams-section > h2 {
+    font-size: 19px;
+  }
+
+  .register-page label {
+    margin-top: 10px;
+    margin-bottom: 4px;
+    font-size: 12px;
+  }
+
+  .register-page input,
+  .register-page input[type="text"],
+  .register-page input[type="tel"],
+  .register-page input[type="password"] {
+    height: 38px;
+    font-size: 13px;
+    padding: 8px 10px;
+    margin-bottom: 6px;
   }
 
   .register-page .admin-player {
