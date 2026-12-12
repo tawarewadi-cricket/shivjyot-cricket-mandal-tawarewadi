@@ -1,7 +1,14 @@
 
 import './App.css'
 import { useState, useEffect } from 'react'
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  useLocation,
+  useNavigate,
+  Navigate
+} from 'react-router-dom'
 import { initialTeams, initialMatches } from './teams'
 import Register from './Register'
 import Admin from './Admin'
@@ -12,9 +19,21 @@ function Home() {
   const [registeredTeams, setRegisteredTeams] = useState([])
   const [loadingTeams, setLoadingTeams] = useState(true)
   const [teamError, setTeamError] = useState('')
-  const [activeTab, setActiveTab] = useState('Live Score')
 
-  const tabs = ['Live Score', 'Schedule', 'Teams', 'Points Table']
+  const navigate = useNavigate()
+  const location = useLocation()
+
+  const basePath = '/shivjyot-cricket-mandal-tawarewadi'
+
+  const tabs = [
+    { name: 'Live Score', path: basePath },
+    { name: 'Schedule', path: `${basePath}/schedule` },
+    { name: 'Teams', path: `${basePath}/teams` },
+    { name: 'Points Table', path: `${basePath}/points-table` }
+  ]
+
+  const activeTab =
+    tabs.find(tab => tab.path === location.pathname)?.name || 'Live Score'
 
   const getTeamName = (teamId) =>
     teams.find(team => team.id === teamId)?.name || 'Unknown Team'
@@ -70,15 +89,15 @@ function Home() {
       <nav className="main-navigation">
         {tabs.map(tab => (
           <button
-            key={tab}
-            className={activeTab === tab ? 'nav-button active' : 'nav-button'}
-            onClick={() => setActiveTab(tab)}
+            key={tab.name}
+            className={activeTab === tab.name ? 'nav-button active' : 'nav-button'}
+            onClick={() => navigate(tab.path)}
           >
-            {tab === 'Live Score' && '🏏 '}
-            {tab === 'Schedule' && '📅 '}
-            {tab === 'Teams' && '👥 '}
-            {tab === 'Points Table' && '🏆 '}
-            {tab}
+            {tab.name === 'Live Score' && '🏏 '}
+            {tab.name === 'Schedule' && '📅 '}
+            {tab.name === 'Teams' && '👥 '}
+            {tab.name === 'Points Table' && '🏆 '}
+            {tab.name}
           </button>
         ))}
       </nav>
@@ -302,25 +321,29 @@ function Home() {
 }
 
 function App() {
+  const basePath = '/shivjyot-cricket-mandal-tawarewadi'
+
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<Home />} />
+        <Route path="/" element={<Navigate to={basePath} replace />} />
+
+        <Route path={basePath} element={<Home />} />
+        <Route path={`${basePath}/schedule`} element={<Home />} />
+        <Route path={`${basePath}/teams`} element={<Home />} />
+        <Route path={`${basePath}/points-table`} element={<Home />} />
 
         <Route
-          path="/shivjyot-cricket-mandal-tawarewadi"
-          element={<Home />}
-        />
-
-        <Route
-          path="/shivjyot-cricket-mandal-tawarewadi/admin"
+          path={`${basePath}/admin`}
           element={<Admin />}
         />
 
         <Route
-          path="/shivjyot-cricket-mandal-tawarewadi/register/:teamSlug"
+          path={`${basePath}/register/:teamSlug`}
           element={<Register />}
         />
+
+        <Route path="*" element={<Navigate to={basePath} replace />} />
       </Routes>
     </BrowserRouter>
   )
