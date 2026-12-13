@@ -425,8 +425,23 @@ function Home() {
       if (Number(ball.runs_scored) === 6) row.sixes += 1
 
       if (ball.is_wicket) {
-        row.out = true
-        row.wicketType = ball.wicket_type || 'Out'
+        // Run out me non-striker bhi out ho sakta hai
+        const outId = ball.dismissed_player_id || playerId
+
+        if (!stats[outId]) {
+          stats[outId] = {
+            playerId: outId,
+            runs: 0,
+            balls: 0,
+            fours: 0,
+            sixes: 0,
+            out: false,
+            wicketType: ''
+          }
+        }
+
+        stats[outId].out = true
+        stats[outId].wicketType = ball.wicket_type || 'Out'
       }
     })
 
@@ -1144,20 +1159,86 @@ function Home() {
                           const lastBall = inningsDeliveries[inningsDeliveries.length - 1]
                           const outIds = battingStats.filter(s => s.out).map(s => s.playerId)
 
-                          let strikerId = lastBall?.striker_id || ''
-                          let nonStrikerId = lastBall?.non_striker_id || ''
-                          if (lastBall && !lastBall.is_wicket) {
-                            const ballRuns = Number(lastBall.runs_scored || 0) + Number(lastBall.extra_runs || 0)
-                            if (ballRuns % 2 === 1) [strikerId, nonStrikerId] = [nonStrikerId, strikerId]
-                            if (lastBall.is_legal_ball && legalBalls > 0 && legalBalls % 6 === 0) {
-                              [strikerId, nonStrikerId] = [nonStrikerId, strikerId]
+                          // Admin ne jo players DB me save kiye hain wahi dikhao (live innings me).
+                          const inningsIsLive =
+                            (selectedInnings.status || '').toLowerCase() === 'live'
+                          const hasSavedPlayers = inningsIsLive && Boolean(
+                            selectedInnings.current_striker_id ||
+                            selectedInnings.current_non_striker_id ||
+                            selectedInnings.current_bowler_id
+                          )
+
+                          let strikerId = ''
+                          let nonStrikerId = ''
+                          let currentBowlerId = ''
+
+                          if (hasSavedPlayers) {
+                            strikerId = selectedInnings.current_striker_id || ''
+                            nonStrikerId = selectedInnings.current_non_striker_id || ''
+                            currentBowlerId = selectedInnings.current_bowler_id || ''
+                          } else if (lastBall) {
+                            // Purane data / completed innings ke liye last ball se andaza
+                            strikerId = lastBall.striker_id || ''
+                            nonStrikerId = lastBall.non_striker_id || ''
+                            currentBowlerId = lastBall.bowler_id || ''
+
+                            const isOverEnd =
+                              lastBall.is_legal_ball && legalBalls > 0 && legalBalls % 6 === 0
+
+                            if (lastBall.is_wicket) {
+                              const orderedIds = (() => {
+                                const rows = battingOrders
+                                  .filter(item => item.innings_id === selectedInnings.id)
+                                  .sort((a, b) => a.batting_position - b.batting_position)
+
+                                if (rows.length) return rows.map(item => item.player_id)
+
+                                return players
+                                  .filter(p => p.team_id === selectedInnings.batting_team_id)
+                                  .map(p => p.id)
+                              })()
+
+                              const dismissedId = lastBall.dismissed_player_id || lastBall.striker_id
+                              const survivorId = dismissedId === lastBall.striker_id
+                                ? lastBall.non_striker_id
+                                : lastBall.striker_id
+                              const dismissedIndex = orderedIds.indexOf(dismissedId)
+                              const candidates = dismissedIndex >= 0
+                                ? [
+                                    ...orderedIds.slice(dismissedIndex + 1),
+                                    ...orderedIds.slice(0, dismissedIndex)
+                                  ]
+                                : orderedIds
+
+                              const nextBatterId = candidates.find(
+                                id => !outIds.includes(id) && id !== survivorId
+                              )
+
+                              if (dismissedId === lastBall.striker_id) {
+                                strikerId = nextBatterId || ''
+                                nonStrikerId = survivorId || ''
+                              } else {
+                                strikerId = survivorId || ''
+                                nonStrikerId = nextBatterId || ''
+                              }
+
+                              if (isOverEnd) [strikerId, nonStrikerId] = [nonStrikerId, strikerId]
+                            } else {
+                              const lastExtraType = (lastBall.extra_type || '').toLowerCase()
+                              const ballRuns =
+                                Number(lastBall.runs_scored || 0) +
+                                (['bye', 'leg bye'].includes(lastExtraType)
+                                  ? Number(lastBall.extra_runs || 0)
+                                  : 0)
+                              if (ballRuns % 2 === 1) [strikerId, nonStrikerId] = [nonStrikerId, strikerId]
+                              if (isOverEnd) [strikerId, nonStrikerId] = [nonStrikerId, strikerId]
                             }
                           }
 
                           const batters = [
                             { id: strikerId, isStriker: true },
                             { id: nonStrikerId, isStriker: false }
-                          ].filter(b => b.id && !outIds.includes(b.id))
+                          ].filter(b => b.id)
 
                           // Only the two batters at the crease (striker + non-striker)
                           const currentBatterRows = batters.map(b => {
@@ -1181,7 +1262,10 @@ function Home() {
                             return strikeRateOf(b) - strikeRateOf(a)
                           })
 
-                          const currentBowler = bowlingStats.find(item => item.playerId === lastBall?.bowler_id)
+                          const currentBowler = currentBowlerId
+                            ? (bowlingStats.find(item => item.playerId === currentBowlerId) ||
+                                { playerId: currentBowlerId, balls: 0, runs: 0, wickets: 0 })
+                            : undefined
 
                           const getMaidens = id => {
                             let legal = 0
@@ -1457,7 +1541,7 @@ function Home() {
                                     </thead>
                                     <tbody>
                                       {bowlingStats.map(row => {
-                                        const isCurrent = row.playerId === lastBall?.bowler_id
+                                        const isCurrent = row.playerId === currentBowlerId
                                         return (
                                           <tr key={row.playerId} style={{
                                             background: isCurrent ? '#dcfce7' : 'white',

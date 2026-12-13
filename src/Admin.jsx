@@ -2,6 +2,9 @@ import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
 import './App.css'
 
+// Out hua player: run out me non-striker bhi ho sakta hai, warna striker
+const getDismissedId = ball => ball.dismissed_player_id || ball.striker_id
+
 function SupportFooter() {
   return (
     <footer className="footer">
@@ -56,6 +59,7 @@ function Admin() {
   const [nonStriker, setNonStriker] = useState('')
   const [bowler, setBowler] = useState('')
   const [wicketType, setWicketType] = useState('Bowled')
+  const [runOutPicker, setRunOutPicker] = useState(false)
   const [battingOrder, setBattingOrder] = useState([])
   const [orderMessage, setOrderMessage] = useState('')
   const [editingBall, setEditingBall] = useState(null)
@@ -150,6 +154,7 @@ function Admin() {
     setStriker('')
     setNonStriker('')
     setBowler('')
+    setRunOutPicker(false)
     setEditingBall(null)
     setMessage('')
     setDataReady(false)
@@ -201,8 +206,8 @@ function Admin() {
   const dismissedPlayerIds = [
     ...new Set(
       deliveries
-        .filter(ball => ball.is_wicket && ball.striker_id)
-        .map(ball => ball.striker_id)
+        .filter(ball => ball.is_wicket && getDismissedId(ball))
+        .map(getDismissedId)
     )
   ]
 
@@ -233,6 +238,7 @@ function Admin() {
     setBattingTeam(innings.batting_team_id)
     setBowlingTeam(innings.bowling_team_id)
     setEditingBall(null)
+    setRunOutPicker(false)
 
     const savedSelection = (() => {
       try {
@@ -294,8 +300,8 @@ function Admin() {
     const loadedDismissedIds = [
       ...new Set(
         loadedDeliveries
-          .filter(ball => ball.is_wicket && ball.striker_id)
-          .map(ball => ball.striker_id)
+          .filter(ball => ball.is_wicket && getDismissedId(ball))
+          .map(getDismissedId)
       )
     ]
 
@@ -866,7 +872,8 @@ function Admin() {
   }
 
   // RECORD BALL
-  const recordBall = async (type) => {
+  // outPlayerId: sirf Run Out me use hota hai (striker ya non-striker)
+  const recordBall = async (type, outPlayerId = null) => {
     if (!currentInnings || saving) return
 
     if (targetReached) {
@@ -894,6 +901,7 @@ function Admin() {
     let extraRuns = 0
     let isWicket = false
     let selectedWicketType = null
+    let dismissedId = null
 
     if (['0', '1', '2', '3', '4', '6'].includes(type)) {
       runs = Number(type)
@@ -906,6 +914,7 @@ function Admin() {
     } else if (type === 'W') {
       isWicket = true
       selectedWicketType = wicketType
+      dismissedId = outPlayerId === nonStriker ? nonStriker : striker
     }
 
     setSaving(true)
@@ -922,7 +931,8 @@ function Admin() {
       p_extra_runs: extraRuns,
       p_is_wicket: isWicket,
       p_wicket_type: selectedWicketType,
-      p_commentary: type === 'W' ? `Wicket - ${wicketType}` : type
+      p_commentary: type === 'W' ? `Wicket - ${wicketType}` : type,
+      p_dismissed_player_id: dismissedId
     })
 
     if (error) {
@@ -1015,27 +1025,18 @@ function Admin() {
     )
 
     const newLegalBalls = newBalls.filter(b => b.is_legal_ball).length
+    const ballWasLegal = extraType !== 'Wide' && extraType !== 'No Ball'
+    const isOverEnd = ballWasLegal && newLegalBalls > 0 && newLegalBalls % 6 === 0
+
     let nextStriker = striker
     let nextNonStriker = nonStriker
-
-    if (!isWicket && (runs + extraRuns) % 2 === 1) {
-      nextStriker = nonStriker
-      nextNonStriker = striker
-    }
-
-    if (newLegalBalls > 0 && newLegalBalls % 6 === 0) {
-      const temp = nextStriker
-      nextStriker = nextNonStriker
-      nextNonStriker = temp
-      setBowler('')
-    }
 
     if (isWicket) {
       const newlyDismissedIds = [
         ...new Set(
           newBalls
-            .filter(ball => ball.is_wicket && ball.striker_id)
-            .map(ball => ball.striker_id)
+            .filter(ball => ball.is_wicket && getDismissedId(ball))
+            .map(getDismissedId)
         )
       ]
 
@@ -1045,8 +1046,11 @@ function Admin() {
             (a, b) => (a.batting_order || 999) - (b.batting_order || 999)
           )
 
+      // Out hone wale ka crease khali hota hai, doosra batter apni jagah rehta hai
+      const survivorId = dismissedId === striker ? nonStriker : striker
+
       const dismissedIndex = orderedPlayers.findIndex(
-        player => player.id === striker
+        player => player.id === dismissedId
       )
 
       const candidates = dismissedIndex >= 0
@@ -1059,15 +1063,39 @@ function Admin() {
       const nextAvailableBatter = candidates.find(
         player =>
           !newlyDismissedIds.includes(player.id) &&
-          player.id !== nextNonStriker
+          player.id !== survivorId
       )
 
-      setStriker(nextAvailableBatter?.id || '')
-      setNonStriker(nextNonStriker)
+      const newBatterId = nextAvailableBatter?.id || ''
+
+      if (dismissedId === striker) {
+        nextStriker = newBatterId
+        nextNonStriker = survivorId
+      } else {
+        nextStriker = survivorId
+        nextNonStriker = newBatterId
+      }
     } else {
-      setStriker(nextStriker)
-      setNonStriker(nextNonStriker)
+      // Wide / No Ball ke penalty run se strike nahi badalti.
+      // Sirf batsman ke run (aur Bye / Leg Bye ke run) se badalti hai.
+      const crossingRuns = runs +
+        (extraType === 'Bye' || extraType === 'Leg Bye' ? extraRuns : 0)
+
+      if (crossingRuns % 2 === 1) {
+        nextStriker = nonStriker
+        nextNonStriker = striker
+      }
     }
+
+    if (isOverEnd) {
+      const temp = nextStriker
+      nextStriker = nextNonStriker
+      nextNonStriker = temp
+      setBowler('')
+    }
+
+    setStriker(nextStriker)
+    setNonStriker(nextNonStriker)
 
     if (updatedInnings.status === 'Completed') {
       setStriker('')
@@ -1105,6 +1133,26 @@ function Admin() {
     }
 
     setSaving(false)
+  }
+
+  // Ball buttons: Run Out par pehle "kaun out hua" poocho
+  const handleBallButton = (value) => {
+    if (value === 'W' && wicketType === 'Run Out') {
+      if (!striker || !nonStriker || !bowler) {
+        setMessage('Select striker, non-striker and bowler first.')
+        return
+      }
+      setRunOutPicker(true)
+      return
+    }
+
+    setRunOutPicker(false)
+    recordBall(value)
+  }
+
+  const confirmRunOut = async (outPlayerId) => {
+    setRunOutPicker(false)
+    await recordBall('W', outPlayerId)
   }
 
   // EDIT BALL
@@ -1217,6 +1265,29 @@ function Admin() {
     if (!currentInnings) return
     savePlayerSelections(currentInnings.id, striker, nonStriker, bowler)
   }, [currentInnings, striker, nonStriker, bowler])
+
+  // Admin ke selected players ko DB me save karo, taaki public page me same dikhe
+  useEffect(() => {
+    if (!adminToken || !currentInnings) return
+    if (currentInnings.status !== 'Live') return
+    if (!striker && !nonStriker && !bowler) return
+    if (striker && striker === nonStriker) return
+
+    const timer = setTimeout(async () => {
+      const { data, error } = await supabase.rpc('admin_set_current_players', {
+        p_token: adminToken,
+        p_innings_id: currentInnings.id,
+        p_striker_id: striker || null,
+        p_non_striker_id: nonStriker || null,
+        p_bowler_id: bowler || null
+      })
+
+      if (error) console.error('Current players save error:', error.message)
+      else if (data?.status !== 'success') console.warn('Current players not saved:', data?.status)
+    }, 300)
+
+    return () => clearTimeout(timer)
+  }, [adminToken, currentInnings?.id, currentInnings?.status, striker, nonStriker, bowler])
 
   // LOGIN SCREEN
   if (!adminToken) {
@@ -1568,7 +1639,10 @@ function Admin() {
                       <label className="player-role-label wicket-role-label">⚡ WICKET TYPE</label>
                       <select
                         value={wicketType}
-                        onChange={e => setWicketType(e.target.value)}
+                        onChange={e => {
+                          setWicketType(e.target.value)
+                          setRunOutPicker(false)
+                        }}
                         className="player-role-select wicket-role-select"
                       >
                         {[
@@ -1596,7 +1670,7 @@ function Admin() {
                           legalBalls >= matchData.total_overs * 6 ||
                           totalWickets >= 10
                         }
-                        onClick={() => recordBall(value)}
+                        onClick={() => handleBallButton(value)}
                         style={{
                           minHeight: 48, fontSize: 19, borderRadius: 9,
                           background: value === 'W' ? '#dc2626'
@@ -1608,6 +1682,54 @@ function Admin() {
                       </button>
                     ))}
                   </div>
+
+                  {/* RUN OUT: KAUN OUT HUA? */}
+                  {runOutPicker && (
+                    <div style={{
+                      marginTop: 14, padding: 14, borderRadius: 10,
+                      background: '#fff7ed', border: '2px solid #f59e0b'
+                    }}>
+                      <h4 style={{ margin: '0 0 10px', color: '#92400e' }}>
+                        🏃 Run Out: kaun out hua?
+                      </h4>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                        <button
+                          type="button"
+                          className="admin-button"
+                          disabled={saving}
+                          onClick={() => confirmRunOut(striker)}
+                          style={{ background: '#dc2626', minHeight: 56 }}
+                        >
+                          {strikerPlayer?.name || 'Striker'}
+                          <br />
+                          <small>(Striker) OUT</small>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="admin-button"
+                          disabled={saving}
+                          onClick={() => confirmRunOut(nonStriker)}
+                          style={{ background: '#dc2626', minHeight: 56 }}
+                        >
+                          {nonStrikerPlayer?.name || 'Non-Striker'}
+                          <br />
+                          <small>(Non-Striker) OUT</small>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="admin-button"
+                        disabled={saving}
+                        onClick={() => setRunOutPicker(false)}
+                        style={{ background: '#64748b', marginTop: 10 }}
+                      >
+                        CANCEL
+                      </button>
+                    </div>
+                  )}
 
                   <p style={{ marginTop: 8, fontSize: 12, color: '#64748b' }}>
                     WD = Wide | NB = No Ball | W = Wicket
@@ -1852,7 +1974,15 @@ function Admin() {
                       <td>{ball.ball_number}</td>
                       <td>{ball.runs_scored}</td>
                       <td>{ball.extra_type || '-'}{ball.extra_runs ? ` (+${ball.extra_runs})` : ''}</td>
-                      <td>{ball.is_wicket ? ball.wicket_type : '-'}</td>
+                      <td>
+                        {ball.is_wicket
+                          ? `${ball.wicket_type}${
+                              ball.dismissed_player_id
+                                ? ` (${players.find(p => p.id === ball.dismissed_player_id)?.name || ''})`
+                                : ''
+                            }`
+                          : '-'}
+                      </td>
                       <td>
                         <button type="button" onClick={() => startEditBall(ball)} disabled={saving}>EDIT</button>
                       </td>
