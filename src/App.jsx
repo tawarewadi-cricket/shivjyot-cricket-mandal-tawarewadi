@@ -1,4 +1,3 @@
-
 import './App.css'
 import { useState, useEffect } from 'react'
 import {
@@ -14,11 +13,64 @@ import Register from './Register'
 import Admin from './Admin'
 import { supabase } from './supabaseClient'
 
+const formatOvers = (balls) =>
+  `${Math.floor(balls / 6)}.${balls % 6}`
+
+const formatRunRate = (runs, balls) =>
+  balls > 0 ? (runs / (balls / 6)).toFixed(2) : '0.00'
+
+const getTotalRuns = (deliveries) =>
+  deliveries.reduce(
+    (total, ball) =>
+      total + Number(ball.runs_scored || 0) + Number(ball.extra_runs || 0),
+    0
+  )
+
+const getTotalWickets = (deliveries) =>
+  deliveries.filter(ball => ball.is_wicket).length
+
+const getLegalBalls = (deliveries) =>
+  deliveries.filter(ball => ball.is_legal_ball).length
+
+const getExtras = (deliveries) =>
+  deliveries.reduce(
+    (total, ball) => total + Number(ball.extra_runs || 0),
+    0
+  )
+
+const getBallLabel = (ball) => {
+  const runs = Number(ball.runs_scored || 0)
+  const extras = Number(ball.extra_runs || 0)
+  const type = (ball.extra_type || '').toLowerCase()
+
+  if (ball.is_wicket) return 'W'
+  if (type === 'wide') return extras > 1 ? `WD+${extras - 1}` : 'WD'
+  if (type === 'no ball' || type === 'noball') return `NB+${runs + extras}`
+  if (type === 'bye') return `B${extras}`
+  if (type === 'leg bye') return `LB${extras}`
+  if (runs === 0) return '•'
+  return String(runs + extras)
+}
+
 function Home() {
-  const [teams] = useState(initialTeams)
+  const [teams, setTeams] = useState(initialTeams)
   const [registeredTeams, setRegisteredTeams] = useState([])
   const [loadingTeams, setLoadingTeams] = useState(true)
   const [teamError, setTeamError] = useState('')
+
+  const [matches, setMatches] = useState([])
+  const [innings, setInnings] = useState([])
+  const [deliveries, setDeliveries] = useState([])
+  const [players, setPlayers] = useState([])
+  const [battingOrders, setBattingOrders] = useState([])
+  const [matchResults, setMatchResults] = useState([])
+  const [pointsData, setPointsData] = useState([])
+
+  const [loadingLive, setLoadingLive] = useState(true)
+  const [liveError, setLiveError] = useState('')
+  const [loadingPoints, setLoadingPoints] = useState(true)
+  const [pointsError, setPointsError] = useState('')
+  const [lastUpdated, setLastUpdated] = useState(null)
 
   const navigate = useNavigate()
   const location = useLocation()
@@ -36,52 +88,999 @@ function Home() {
     tabs.find(tab => tab.path === location.pathname)?.name || 'Live Score'
 
   const getTeamName = (teamId) =>
-    teams.find(team => team.id === teamId)?.name || 'Unknown Team'
+    teams.find(team => team.id === teamId)?.name ||
+    initialTeams.find(team => team.id === teamId)?.name ||
+    'TBD'
 
-  const nextMatch = initialMatches[0]
+  const getPlayerName = (playerId) =>
+    players.find(player => player.id === playerId)?.name || 'Unknown Player'
 
+  // Load all public tournament data independently.
   useEffect(() => {
-    const loadRegisteredTeams = async () => {
-      setLoadingTeams(true)
-      setTeamError('')
+    let isMounted = true
 
-      const { data: teamData, error: teamFetchError } = await supabase
-        .from('teams')
-        .select('id, name, slug, owner_name')
+    const loadTournamentData = async () => {
+      const [
+        teamResponse,
+        playerResponse,
+        matchResponse,
+        inningsResponse,
+        deliveryResponse,
+        orderResponse,
+        resultResponse,
+        pointsResponse
+      ] = await Promise.all([
+        supabase.from('teams').select('*'),
+        supabase.from('players').select('*').order('batting_order'),
+        supabase.from('matches').select('*').order('match_number'),
+        supabase.from('innings').select('*').order('innings_number'),
+        supabase.from('deliveries').select('*').order('created_at'),
+        supabase.from('innings_batting_order').select('*').order('batting_position'),
+        supabase.from('match_results').select('*'),
+        supabase.from('points_table').select('*')
+      ])
 
-      if (teamFetchError) {
-        setTeamError(teamFetchError.message)
+      if (!isMounted) return
+
+      const liveErrors = []
+
+      if (teamResponse.error) {
+        console.error('Teams loading error:', teamResponse.error)
+        setTeamError(teamResponse.error.message || 'Unable to load teams.')
         setLoadingTeams(false)
-        return
+      } else {
+        const teamData = teamResponse.data || []
+        setTeams(teamData)
+
+        if (!playerResponse.error) {
+          const playerData = playerResponse.data || []
+          setPlayers(playerData)
+
+          setRegisteredTeams(
+            teamData.map(team => ({
+              ...team,
+              players: playerData.filter(player => player.team_id === team.id)
+            }))
+          )
+
+          setTeamError('')
+        }
+
+        setLoadingTeams(false)
       }
 
-      const { data: playerData, error: playerFetchError } = await supabase
-        .from('players')
-        .select('id, team_id, name, jersey_number, batting_order')
-        .order('batting_order', { ascending: true })
-
-      if (playerFetchError) {
-        setTeamError(playerFetchError.message)
+      if (playerResponse.error) {
+        console.error('Players loading error:', playerResponse.error)
+        setTeamError(playerResponse.error.message || 'Unable to load players.')
         setLoadingTeams(false)
-        return
       }
 
-      const finalTeams = teamData.map(team => ({
-        ...team,
-        players: playerData.filter(
-          player => player.team_id === team.id
-        )
-      }))
+      if (matchResponse.error) {
+        console.error('Matches loading error:', matchResponse.error)
+        liveErrors.push(`Matches: ${matchResponse.error.message}`)
+      } else {
+        setMatches(matchResponse.data || [])
+      }
 
-      setRegisteredTeams(finalTeams)
-      setLoadingTeams(false)
+      if (inningsResponse.error) {
+        console.error('Innings loading error:', inningsResponse.error)
+        liveErrors.push(`Innings: ${inningsResponse.error.message}`)
+      } else {
+        setInnings(inningsResponse.data || [])
+      }
+
+      if (deliveryResponse.error) {
+        console.error('Deliveries loading error:', deliveryResponse.error)
+        liveErrors.push(`Deliveries: ${deliveryResponse.error.message}`)
+      } else {
+        setDeliveries(deliveryResponse.data || [])
+      }
+
+      if (orderResponse.error) {
+        console.error('Batting order loading error:', orderResponse.error)
+        liveErrors.push(`Batting order: ${orderResponse.error.message}`)
+      } else {
+        setBattingOrders(orderResponse.data || [])
+      }
+
+      if (resultResponse.error) {
+        console.error('Match results loading error:', resultResponse.error)
+        liveErrors.push(`Match results: ${resultResponse.error.message}`)
+      } else {
+        setMatchResults(resultResponse.data || [])
+      }
+
+      if (pointsResponse.error) {
+        console.error('Points table loading error:', pointsResponse.error)
+        setPointsError(pointsResponse.error.message || 'Unable to load points table.')
+      } else {
+        setPointsData(pointsResponse.data || [])
+        setPointsError('')
+      }
+
+      setLiveError(
+        liveErrors.length > 0
+          ? `Some match data could not be loaded: ${liveErrors.join(' | ')}`
+          : ''
+      )
+
+      setLastUpdated(new Date())
+      setLoadingLive(false)
+      setLoadingPoints(false)
     }
 
-    loadRegisteredTeams()
+    loadTournamentData()
+
+    const interval = setInterval(loadTournamentData, 4000)
+
+    return () => {
+      isMounted = false
+      clearInterval(interval)
+    }
   }, [])
+
+  const activeInnings = innings
+    .filter(item => {
+      const status = (item.status || '').toLowerCase()
+      return !['completed', 'complete', 'finished'].includes(status)
+    })
+    .sort((a, b) => {
+      const aTime = new Date(a.created_at).getTime()
+      const bTime = new Date(b.created_at).getTime()
+      return bTime - aTime
+    })[0]
+
+  const liveMatch = activeInnings
+    ? matches.find(match => match.id === activeInnings.match_id)
+    : matches.find(match =>
+        ['live', 'in_progress', 'ongoing', 'started'].includes(
+          (match.status || '').toLowerCase()
+        )
+      )
+
+  const nextDatabaseMatch = matches.find(match => {
+    const status = (match.status || '').toLowerCase()
+
+    return !['completed', 'complete', 'finished'].includes(status) &&
+      !innings.some(item =>
+        item.match_id === match.id &&
+        !['completed', 'complete', 'finished'].includes(
+          (item.status || '').toLowerCase()
+        )
+      )
+  })
+
+  const completedMatches = matches
+    .filter(match => {
+      const status = (match.status || '').toLowerCase()
+      const hasResult = matchResults.some(result => result.match_id === match.id)
+
+      return hasResult ||
+        ['completed', 'complete', 'finished'].includes(status)
+    })
+    .sort((a, b) => {
+      const resultA = matchResults.find(result => result.match_id === a.id)
+      const resultB = matchResults.find(result => result.match_id === b.id)
+
+      const dateA = new Date(resultA?.completed_at || a.created_at || 0).getTime()
+      const dateB = new Date(resultB?.completed_at || b.created_at || 0).getTime()
+
+      if (dateB !== dateA) return dateB - dateA
+
+      return Number(b.match_number || 0) - Number(a.match_number || 0)
+    })
+
+  const selectedMatch =
+    liveMatch ||
+    completedMatches[0] ||
+    nextDatabaseMatch ||
+    matches[matches.length - 1] ||
+    null
+
+  const selectedMatchInnings = selectedMatch
+    ? innings
+        .filter(item => item.match_id === selectedMatch.id)
+        .sort((a, b) => a.innings_number - b.innings_number)
+    : []
+
+  const selectedInnings =
+    selectedMatchInnings.find(item => item.id === activeInnings?.id) ||
+    selectedMatchInnings[selectedMatchInnings.length - 1] ||
+    null
+
+  const inningsDeliveries = selectedInnings
+    ? deliveries
+        .filter(ball => ball.innings_id === selectedInnings.id)
+        .sort((a, b) =>
+          new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        )
+    : []
+
+  const totalRuns = getTotalRuns(inningsDeliveries)
+  const totalWickets = getTotalWickets(inningsDeliveries)
+  const legalBalls = getLegalBalls(inningsDeliveries)
+  const extras = getExtras(inningsDeliveries)
+
+  const totalOvers = selectedMatch?.total_overs || 10
+  const totalAvailableBalls = totalOvers * 6
+  const ballsRemaining = Math.max(0, totalAvailableBalls - legalBalls)
+
+  const target = Number(selectedInnings?.target_runs || 0)
+  const runsNeeded = Math.max(0, target - totalRuns)
+
+  const matchResult = selectedMatch
+    ? matchResults.find(result => result.match_id === selectedMatch.id)
+    : null
+
+  // Calculate the winning margin and include the winning team's name.
+  const matchResultText = (() => {
+    if (!matchResult) return ''
+
+    if (matchResult.is_tied) return 'Match Tied'
+
+    const winnerName = getTeamName(matchResult.winner_team_id)
+    const description = (matchResult.result_description || '').trim()
+
+    // If the saved description already contains the winning margin,
+    // add the winner's team name when it is missing.
+    if (description) {
+      if (
+        description.toLowerCase().includes(winnerName.toLowerCase()) &&
+        winnerName !== 'TBD'
+      ) {
+        return description
+      }
+
+      if (/^won by/i.test(description)) {
+        return `${winnerName} ${description}`
+      }
+
+      if (/^\d+\s*(runs?|wickets?)/i.test(description)) {
+        return `${winnerName} Won by ${description}`
+      }
+
+      if (/won by/i.test(description)) {
+        return `${winnerName} ${description}`
+      }
+    }
+
+    const resultInnings = selectedMatchInnings.map(inningsItem => {
+      const inningsBalls = deliveries.filter(
+        ball => ball.innings_id === inningsItem.id
+      )
+
+      return {
+        teamId: inningsItem.batting_team_id,
+        inningsNumber: Number(inningsItem.innings_number || 0),
+        runs: getTotalRuns(inningsBalls),
+        wickets: getTotalWickets(inningsBalls)
+      }
+    })
+
+    const winnerInnings = resultInnings.find(
+      item => item.teamId === matchResult.winner_team_id
+    )
+
+    const loserInnings = resultInnings.find(
+      item => item.teamId !== matchResult.winner_team_id
+    )
+
+    if (winnerInnings && loserInnings) {
+      if (winnerInnings.inningsNumber < loserInnings.inningsNumber) {
+        const runMargin = winnerInnings.runs - loserInnings.runs
+
+        if (runMargin > 0) {
+          return `${winnerName} Won by ${runMargin} Runs`
+        }
+      } else {
+        const wicketsRemaining = Math.max(0, 10 - winnerInnings.wickets)
+
+        return `${winnerName} Won by ${wicketsRemaining} Wickets`
+      }
+    }
+
+    return description
+      ? `${winnerName} ${description}`
+      : `${winnerName} Won`
+  })()
+
+  const isMatchCompleted = Boolean(matchResult) ||
+    ['completed', 'complete', 'finished'].includes(
+      (selectedMatch?.status || '').toLowerCase()
+    )
+
+  const isLive = Boolean(selectedInnings) && !isMatchCompleted
+  const nextMatch = initialMatches[0]
+
+  const battingStats = (() => {
+    if (!selectedInnings) return []
+
+    const stats = {}
+
+    inningsDeliveries.forEach(ball => {
+      const playerId = ball.striker_id
+      if (!playerId) return
+
+      if (!stats[playerId]) {
+        stats[playerId] = {
+          playerId,
+          runs: 0,
+          balls: 0,
+          fours: 0,
+          sixes: 0,
+          out: false,
+          wicketType: ''
+        }
+      }
+
+      const row = stats[playerId]
+
+      row.runs += Number(ball.runs_scored || 0)
+
+      if ((ball.extra_type || '').toLowerCase() !== 'wide') {
+        row.balls += 1
+      }
+
+      if (Number(ball.runs_scored) === 4) row.fours += 1
+      if (Number(ball.runs_scored) === 6) row.sixes += 1
+
+      if (ball.is_wicket) {
+        row.out = true
+        row.wicketType = ball.wicket_type || 'Out'
+      }
+    })
+
+    const order = battingOrders
+      .filter(item => item.innings_id === selectedInnings.id)
+      .sort((a, b) => a.batting_position - b.batting_position)
+
+    const orderedIds = order.map(item => item.player_id)
+
+    Object.keys(stats).forEach(id => {
+      if (!orderedIds.includes(id)) orderedIds.push(id)
+    })
+
+    return orderedIds.filter(id => stats[id]).map(id => stats[id])
+  })()
+
+  const bowlingStats = (() => {
+    const stats = {}
+
+    inningsDeliveries.forEach(ball => {
+      const playerId = ball.bowler_id
+      if (!playerId) return
+
+      if (!stats[playerId]) {
+        stats[playerId] = {
+          playerId,
+          balls: 0,
+          runs: 0,
+          wickets: 0
+        }
+      }
+
+      const row = stats[playerId]
+      const extraType = (ball.extra_type || '').toLowerCase()
+
+      if (ball.is_legal_ball) row.balls += 1
+
+      if (!['bye', 'leg bye'].includes(extraType)) {
+        row.runs +=
+          Number(ball.runs_scored || 0) +
+          Number(ball.extra_runs || 0)
+      }
+
+      if (
+        ball.is_wicket &&
+        !['run out', 'retired out'].includes(
+          (ball.wicket_type || '').toLowerCase()
+        )
+      ) {
+        row.wickets += 1
+      }
+    })
+
+    return Object.values(stats)
+  })()
+
+  const ballHistory = (() => {
+    let legalCount = 0
+
+    return inningsDeliveries.map(ball => {
+      const overNumber = Math.floor(legalCount / 6) + 1
+      const ballNumber = (legalCount % 6) + 1
+
+      if (ball.is_legal_ball) legalCount += 1
+
+      return {
+        ...ball,
+        overNumber,
+        ballNumber,
+        label: getBallLabel(ball)
+      }
+    })
+  })()
+
+  const sortedPoints = [...pointsData].sort((a, b) => {
+    const pointsDifference =
+      Number(b.points || 0) - Number(a.points || 0)
+
+    if (pointsDifference !== 0) return pointsDifference
+
+    return Number(b.net_run_rate || 0) - Number(a.net_run_rate || 0)
+  })
+
+  // League rounds are considered complete only when every scheduled
+  // league match (Rounds 1, 2 and 3) has a completed result/status.
+  const leagueMatches = matches.filter(match =>
+    Number(match.round_number || 1) >= 1 &&
+    Number(match.round_number || 1) <= 3
+  )
+
+  const isLeagueMatchCompleted = (match) => {
+    const status = (match.status || '').toLowerCase()
+    const hasResult = matchResults.some(result => result.match_id === match.id)
+
+    return hasResult ||
+      ['completed', 'complete', 'finished', 'abandoned'].includes(status)
+  }
+
+  const completedLeagueMatches =
+    leagueMatches.filter(isLeagueMatchCompleted).length
+
+  const allLeagueMatchesCompleted =
+    leagueMatches.length > 0 &&
+    completedLeagueMatches === leagueMatches.length
+
+  // Only the top THREE teams qualify for playoffs.
+  const playoffTeams = sortedPoints.slice(0, 3)
+
+  const playoffsReady =
+    allLeagueMatchesCompleted && playoffTeams.length === 3
 
   return (
     <div className="app">
+      <style>{`
+        .playoff-section {
+          margin-top: 30px;
+          padding: 24px 16px;
+          background: linear-gradient(145deg, #ffffff, #f1f5f9);
+          border: 1px solid #cbd5e1;
+          border-radius: 18px;
+          color: #172033;
+          box-shadow: 0 8px 25px rgba(15, 23, 42, 0.10);
+        }
+
+        .playoff-section h2 {
+          display: block;
+          text-align: center;
+          margin: 0 0 10px;
+          padding: 18px 10px;
+          font-size: 24px !important;
+          font-weight: 900 !important;
+          letter-spacing: 1.5px;
+          color: #ffffff !important;
+          background: linear-gradient(120deg, #0f172a, #1e3a5f, #0f172a);
+          border-radius: 12px;
+          text-shadow: 0 2px 5px rgba(0,0,0,0.35);
+          box-shadow: 0 5px 14px rgba(15, 23, 42, 0.22);
+          border-bottom: 4px solid #f59e0b;
+        }
+
+        .playoff-subtitle {
+          text-align: center;
+          color: #475569 !important;
+          font-size: 13px;
+          font-weight: 700;
+          margin: 12px 0 22px;
+          letter-spacing: 0.4px;
+        }
+
+        .playoff-scroll {
+          width: 100%;
+          overflow-x: auto;
+          padding: 12px 4px 20px;
+        }
+
+        .playoff-chart {
+          position: relative;
+          width: 920px;
+          height: 520px;
+          margin: 0 auto;
+        }
+
+        .playoff-svg {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: visible;
+          pointer-events: none;
+          z-index: 1;
+        }
+
+        .playoff-column-title {
+          position: absolute;
+          top: 5px;
+          width: 190px;
+          text-align: center;
+          font-size: 13px;
+          font-weight: 900;
+          letter-spacing: 1.2px;
+          color: #1e293b;
+          padding-bottom: 7px;
+          border-bottom: 3px solid #f59e0b;
+        }
+
+        .playoff-rank-title { left: 25px; }
+        .playoff-semi-title { left: 365px; }
+        .playoff-final-title { left: 700px; }
+
+        .playoff-node {
+          position: absolute;
+          width: 190px;
+          min-height: 64px;
+          box-sizing: border-box;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          align-items: center;
+          padding: 11px;
+          background: #ffffff;
+          border: 2px solid #cbd5e1;
+          border-radius: 12px;
+          text-align: center;
+          z-index: 2;
+          box-shadow: 0 5px 12px rgba(15, 23, 42, 0.10);
+        }
+
+        .playoff-node strong {
+          font-size: 14px;
+          font-weight: 900;
+          color: #172033;
+        }
+
+        .playoff-node small {
+          display: block;
+          margin-top: 5px;
+          font-size: 11px;
+          font-weight: 700;
+          color: #475569;
+        }
+
+        .playoff-rank1 {
+          left: 25px;
+          top: 130px;
+          border-color: #16a34a;
+          background: linear-gradient(135deg, #f0fdf4, #dcfce7);
+        }
+
+        .playoff-rank2 {
+          left: 25px;
+          top: 265px;
+          border-color: #2563eb;
+          background: linear-gradient(135deg, #eff6ff, #dbeafe);
+        }
+
+        .playoff-rank3 {
+          left: 25px;
+          top: 400px;
+          border-color: #2563eb;
+          background: linear-gradient(135deg, #eff6ff, #dbeafe);
+        }
+
+        .playoff-semi {
+          left: 365px;
+          top: 275px;
+          width: 200px;
+          min-height: 130px;
+          border: 2px solid #d97706;
+          background: linear-gradient(145deg, #fffbeb, #fef3c7);
+          gap: 8px;
+        }
+
+        .playoff-semi .playoff-match-label {
+          font-size: 14px;
+          font-weight: 900;
+          color: #92400e;
+          margin-bottom: 3px;
+          letter-spacing: 0.7px;
+        }
+
+        .playoff-match-team {
+          width: 100%;
+          box-sizing: border-box;
+          padding: 8px;
+          background: #ffffff;
+          border: 1px solid #d6d3d1;
+          border-radius: 7px;
+          font-size: 13px;
+          font-weight: 800;
+          color: #1e293b;
+          box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+        }
+
+        .playoff-final {
+          left: 700px;
+          top: 220px;
+          width: 195px;
+          min-height: 145px;
+          border: 2px solid #16a34a;
+          background: linear-gradient(145deg, #f0fdf4, #bbf7d0);
+          gap: 9px;
+          box-shadow: 0 7px 18px rgba(22, 163, 74, 0.16);
+        }
+
+        .playoff-final .playoff-match-label {
+          font-size: 16px;
+          font-weight: 900;
+          color: #166534;
+          letter-spacing: 0.5px;
+        }
+
+        .playoff-vs {
+          font-size: 11px;
+          font-weight: 900;
+          color: #64748b;
+        }
+
+        .playoff-arrow-line {
+          fill: none;
+          stroke: #2563eb;
+          stroke-width: 3.5;
+          stroke-linecap: round;
+          stroke-linejoin: round;
+        }
+
+        .playoff-arrow-direct,
+        .playoff-arrow-winner {
+          stroke: #16a34a;
+          stroke-width: 3.8;
+        }
+
+        .playoff-legend {
+          text-align: center;
+          color: #475569 !important;
+          font-size: 12px;
+          font-weight: 600;
+          margin-top: 12px;
+          line-height: 1.7;
+        }
+
+        .playoff-waiting {
+          margin-bottom: 18px;
+          padding: 18px 16px;
+          text-align: center;
+          background: #fffbeb;
+          border: 1px solid #fcd34d;
+          border-radius: 12px;
+          color: #92400e;
+          font-weight: 700;
+          line-height: 1.7;
+        }
+
+        .public-live-card {
+          overflow: hidden;
+          border-radius: 17px;
+          background: #fff;
+          border: 1px solid #dbe3ed;
+          box-shadow: 0 7px 22px rgba(15, 23, 42, .08);
+          margin-bottom: 22px;
+        }
+
+        .public-live-top {
+          padding: 17px;
+          color: #fff;
+          background: linear-gradient(120deg, #101d36, #1e3a5f);
+        }
+
+        .public-live-top h3 {
+          margin: 0 0 7px;
+          color: #fff;
+          font-size: 18px;
+        }
+
+        .public-live-top p {
+          margin: 0;
+          color: #dbeafe;
+          font-size: 13px;
+        }
+
+        .public-live-score {
+          padding: 22px 15px;
+          text-align: center;
+          background: #f8fafc;
+        }
+
+        .public-score-number {
+          font-size: clamp(34px, 7vw, 48px);
+          font-weight: 900;
+          color: #10213d;
+          line-height: 1.2;
+        }
+
+        .public-overs {
+          margin-top: 5px;
+          color: #64748b;
+          font-weight: 700;
+          font-size: 14px;
+        }
+
+        .public-score-info {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 9px;
+          padding: 13px;
+          background: #fff;
+        }
+
+        .public-score-stat {
+          padding: 11px 5px;
+          text-align: center;
+          background: #f1f5f9;
+          border-radius: 10px;
+        }
+
+        .public-score-stat strong {
+          display: block;
+          color: #172033;
+          font-size: 17px;
+        }
+
+        .public-score-stat span {
+          color: #64748b;
+          font-size: 11px;
+          font-weight: 700;
+        }
+
+        .public-target {
+          padding: 13px;
+          text-align: center;
+          background: #eff6ff;
+          color: #1e40af;
+          font-weight: 800;
+          font-size: 14px;
+        }
+
+        .public-status {
+          display: inline-block;
+          padding: 6px 12px;
+          border-radius: 20px;
+          font-size: 11px;
+          font-weight: 900;
+          background: #dcfce7;
+          color: #166534;
+        }
+
+        .public-status.upcoming {
+          background: #fef3c7;
+          color: #92400e;
+        }
+
+        .public-status.completed {
+          background: #dbeafe;
+          color: #1e40af;
+        }
+
+        .public-section-card {
+          margin-top: 18px;
+          padding: 15px;
+          border: 1px solid #e2e8f0;
+          border-radius: 14px;
+          background: #fff;
+          box-shadow: 0 4px 14px rgba(15, 23, 42, .05);
+        }
+
+        .public-section-card h3 {
+          margin: 0 0 13px;
+          color: #172033;
+          font-size: 17px;
+        }
+
+        .public-table-wrap {
+          width: 100%;
+          overflow-x: auto;
+        }
+
+        .public-table {
+          width: 100%;
+          border-collapse: collapse;
+          min-width: 390px;
+          font-size: 13px;
+        }
+
+        .public-table th {
+          padding: 10px 8px;
+          background: #eff3f8;
+          color: #334155;
+          text-align: center;
+          white-space: nowrap;
+        }
+
+        .public-table td {
+          padding: 10px 8px;
+          border-bottom: 1px solid #e2e8f0;
+          text-align: center;
+          color: #334155;
+          white-space: nowrap;
+        }
+
+        .public-table td:first-child,
+        .public-table th:first-child {
+          text-align: left;
+        }
+
+        .public-player-name {
+          font-weight: 800;
+          color: #172033 !important;
+        }
+
+        .public-player-sub {
+          display: block;
+          margin-top: 3px;
+          color: #64748b;
+          font-size: 10px;
+        }
+
+        .public-batter-row {
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 10px;
+          padding: 11px 0;
+          border-bottom: 1px solid #e2e8f0;
+          font-size: 13px;
+        }
+
+        .public-batter-row:last-child {
+          border-bottom: 0;
+        }
+
+        .public-batter-row strong {
+          color: #172033;
+        }
+
+        .public-batter-row span {
+          color: #64748b;
+        }
+
+        .public-ball-over {
+          padding: 12px 0;
+          border-bottom: 1px solid #e2e8f0;
+          min-width: 0;
+        }
+
+        .public-ball-over:last-child {
+          border-bottom: 0;
+        }
+
+        .public-ball-over-title {
+          margin-bottom: 9px;
+          font-size: 12px;
+          font-weight: 900;
+          color: #475569;
+        }
+
+        .public-ball-list {
+          display: flex !important;
+          flex-direction: row !important;
+          flex-wrap: nowrap !important;
+          align-items: center;
+          justify-content: flex-start;
+          gap: 8px;
+          width: 100%;
+          max-width: 100%;
+          overflow-x: auto;
+          overflow-y: hidden;
+          padding: 3px 2px 9px;
+          box-sizing: border-box;
+          white-space: nowrap;
+          -webkit-overflow-scrolling: touch;
+        }
+
+        .public-ball {
+          display: inline-flex !important;
+          flex: 0 0 36px !important;
+          align-items: center;
+          justify-content: center;
+          width: 36px;
+          min-width: 36px;
+          height: 36px;
+          box-sizing: border-box;
+          padding: 0 5px;
+          border-radius: 50%;
+          background: #e2e8f0;
+          color: #1e293b;
+          font-size: 12px;
+          font-weight: 900;
+          white-space: nowrap;
+        }
+
+        .public-ball.wicket {
+          background: #fee2e2;
+          color: #b91c1c;
+        }
+
+        .public-ball.boundary {
+          background: #dcfce7;
+          color: #166534;
+        }
+
+        .public-ball.extra {
+          background: #fef3c7;
+          color: #92400e;
+        }
+
+        .public-result {
+          margin-top: 13px;
+          padding: 16px;
+          border-radius: 12px;
+          background: linear-gradient(120deg, #ecfdf5, #d1fae5);
+          border: 1px solid #86efac;
+          text-align: center;
+          color: #166534;
+        }
+
+        .public-result h3 {
+          margin: 0 0 6px;
+          color: #166534;
+        }
+
+        .public-result p {
+          margin: 0;
+          font-weight: 700;
+        }
+
+        .public-refresh-note {
+          margin-top: 12px;
+          text-align: center;
+          color: #94a3b8;
+          font-size: 11px;
+        }
+
+        .public-empty {
+          padding: 22px 12px;
+          text-align: center;
+          color: #64748b;
+          background: #f8fafc;
+          border-radius: 10px;
+          font-size: 13px;
+        }
+
+        @media (max-width: 600px) {
+          .playoff-section {
+            padding: 16px 10px;
+            border-radius: 14px;
+          }
+
+          .playoff-section h2 {
+            font-size: 19px !important;
+            padding: 15px 8px;
+            letter-spacing: 1px;
+          }
+
+          .playoff-subtitle {
+            font-size: 12px;
+          }
+
+          .public-section-card {
+            padding: 12px 9px;
+          }
+
+          .public-score-info {
+            gap: 6px;
+            padding: 9px;
+          }
+
+          .public-score-stat {
+            padding: 9px 3px;
+          }
+
+          .public-score-stat strong {
+            font-size: 15px;
+          }
+        }
+      `}</style>
+
       <header className="header">
         <h1>🏏 SHIVJYOT CRICKET MANDAL TAWAREWADI</h1>
       </header>
@@ -103,67 +1102,491 @@ function Home() {
       </nav>
 
       <main className="container">
-
         {activeTab === 'Live Score' && (
           <>
             <section className="live-section">
               <div className="scoreboard-heading">
-                <h2>🔴 Live Match</h2>
-                <span className="overs-badge">10 OVERS</span>
+                <h2>🔴 Live Match Centre</h2>
+                <span className="overs-badge">
+                  {selectedMatch?.total_overs || 10} OVERS
+                </span>
               </div>
 
-              <div className="match-card">
-                <h3>
-                  {getTeamName(nextMatch.team1Id)} vs {getTeamName(nextMatch.team2Id)}
-                </h3>
-                <p className="score">Waiting for Match</p>
-                <p>Match Status: Upcoming</p>
-                <p>{nextMatch.name} | Round {nextMatch.round}</p>
-              </div>
+              {loadingLive && (
+                <div className="public-empty">Loading live match data...</div>
+              )}
 
-              <div className="score-details">
-                <h3>Batting Details</h3>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Batter</th>
-                      <th>Runs</th>
-                      <th>Balls</th>
-                      <th>4s</th>
-                      <th>6s</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td>Not Started</td>
-                      <td>-</td>
-                      <td>-</td>
-                      <td>-</td>
-                      <td>-</td>
-                    </tr>
-                  </tbody>
-                </table>
+              {liveError && (
+                <div className="teams-error">{liveError}</div>
+              )}
 
-                <h3>Bowling Details</h3>
-                <p className="detail-message">
-                  Bowling details will appear when match starts.
-                </p>
+              {!loadingLive && !selectedMatch && (
+                <div className="public-empty">
+                  No match available yet. Match details will appear here when the tournament begins.
+                </div>
+              )}
 
-                <h3>Ball By Ball</h3>
-                <p className="detail-message">
-                  Ball-by-ball updates will appear here.
-                </p>
-              </div>
+              {!loadingLive && selectedMatch && (
+                <>
+                  <div className="public-live-card">
+                    <div className="public-live-top">
+                      <h3>
+                        {getTeamName(selectedMatch.team1_id)} vs {getTeamName(selectedMatch.team2_id)}
+                      </h3>
+                      <p>
+                        Match {selectedMatch.match_number} | {selectedMatch.round_number ? `Round ${selectedMatch.round_number}` : 'Tournament Match'}
+                      </p>
+                    </div>
+
+                    {selectedInnings ? (
+                      <>
+                        {(() => {
+                          const lastBall = inningsDeliveries[inningsDeliveries.length - 1]
+                          const outIds = battingStats.filter(s => s.out).map(s => s.playerId)
+
+                          let strikerId = lastBall?.striker_id || ''
+                          let nonStrikerId = lastBall?.non_striker_id || ''
+                          if (lastBall && !lastBall.is_wicket) {
+                            const ballRuns = Number(lastBall.runs_scored || 0) + Number(lastBall.extra_runs || 0)
+                            if (ballRuns % 2 === 1) [strikerId, nonStrikerId] = [nonStrikerId, strikerId]
+                            if (lastBall.is_legal_ball && legalBalls > 0 && legalBalls % 6 === 0) {
+                              [strikerId, nonStrikerId] = [nonStrikerId, strikerId]
+                            }
+                          }
+
+                          const batters = [
+                            { id: strikerId, isStriker: true },
+                            { id: nonStrikerId, isStriker: false }
+                          ].filter(b => b.id && !outIds.includes(b.id))
+
+                          // Only the two batters at the crease (striker + non-striker)
+                          const currentBatterRows = batters.map(b => {
+                            const s = battingStats.find(item => item.playerId === b.id)
+                            return {
+                              playerId: b.id,
+                              isStriker: b.isStriker,
+                              runs: s?.runs || 0,
+                              balls: s?.balls || 0,
+                              fours: s?.fours || 0,
+                              sixes: s?.sixes || 0
+                            }
+                          })
+
+                          // Full scorecard: sorted by runs first, then strike rate
+                          const strikeRateOf = row =>
+                            row.balls > 0 ? (row.runs / row.balls) * 100 : 0
+
+                          const rankedBatters = [...battingStats].sort((a, b) => {
+                            if (b.runs !== a.runs) return b.runs - a.runs
+                            return strikeRateOf(b) - strikeRateOf(a)
+                          })
+
+                          const currentBowler = bowlingStats.find(item => item.playerId === lastBall?.bowler_id)
+
+                          const getMaidens = id => {
+                            let legal = 0
+                            const overs = new Map()
+                            inningsDeliveries.forEach(b => {
+                              const o = Math.floor(legal / 6)
+                              if (b.bowler_id === id) {
+                                if (!overs.has(o)) overs.set(o, { l: 0, r: 0 })
+                                const d = overs.get(o)
+                                d.r += Number(b.runs_scored || 0) +
+                                  (['bye', 'leg bye'].includes((b.extra_type || '').toLowerCase())
+                                    ? 0 : Number(b.extra_runs || 0))
+                                if (b.is_legal_ball) d.l += 1
+                              }
+                              if (b.is_legal_ball) legal += 1
+                            })
+                            return [...overs.values()].filter(d => d.l === 6 && d.r === 0).length
+                          }
+
+                          const th = { padding: 10 }
+                          const td = { textAlign: 'center', padding: 10 }
+
+                          return (
+                            <>
+                              <div style={{
+                                background: 'linear-gradient(145deg, #15324f, #1f4d73)',
+                                color: 'white', padding: '14px 14px 12px', borderRadius: 12,
+                                margin: '12px 12px 18px',
+                                boxShadow: '0 4px 12px rgba(15, 35, 55, 0.15)'
+                              }}>
+                                <div style={{
+                                  display: 'flex', justifyContent: 'space-between',
+                                  alignItems: 'flex-start', gap: 12, paddingBottom: 12,
+                                  borderBottom: '1px solid rgba(203, 213, 225, 0.22)',
+                                  position: 'relative'
+                                }}>
+                                  <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
+                                    <span className={`public-status ${isMatchCompleted ? 'completed' : ''}`}
+                                    style={{
+                                      padding: '4px 15px',
+                                      fontSize: 10,
+                                      position: 'absolute',
+                                      left: '50%',
+                                      transform: 'translateX(-50%)',
+                                      margin: 0,
+                                      zIndex: 2
+                                    }}
+                                    >
+                                      {isMatchCompleted ? 'MATCH COMPLETED' : '● LIVE'}
+                                    </span>
+                                    <div style={{
+                                      fontSize: 22, fontWeight: 800, lineHeight: 1.2,
+                                      marginTop: 8, color: '#ffffff', overflowWrap: 'anywhere'
+                                    }}>
+                                      {getTeamName(selectedInnings.batting_team_id)}
+                                    </div>
+                                    <div style={{ fontSize: 13, fontWeight: 600, color: '#bfdbfe', marginTop: 3 }}>
+                                      {selectedInnings.innings_number === 1 ? '1st Innings' : '2nd Innings'}
+                                    </div>
+                                    {target > 0 && (
+                                      <div style={{ fontSize: 12, fontWeight: 700, color: '#bfdbfe', marginTop: 3 }}>
+                                        Target: {target}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                                    <div style={{ fontSize: 36, lineHeight: 1.1, fontWeight: 800, color: '#ffffff' }}>
+                                      {totalRuns}/{totalWickets}
+                                    </div>
+                                    <div style={{ fontSize: 14, fontWeight: 700, color: '#dbeafe', marginTop: 3 }}>
+                                      ({formatOvers(legalBalls)}/{totalOvers} ov)
+                                    </div>
+                                    <div style={{ fontSize: 12, fontWeight: 600, color: '#bfdbfe', marginTop: 4 }}>
+                                      Extras: {extras} | RR: {formatRunRate(totalRuns, legalBalls)}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {batters.length > 0 && (
+                                  <div style={{ width: '100%', maxWidth: 420, margin: '12px auto 0' }}>
+                                    <div style={{
+                                      display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 70px 56px',
+                                      gap: 10, padding: '0 11px 4px', color: '#94a3b8',
+                                      fontSize: 11, fontWeight: 700, letterSpacing: 0.5
+                                    }}>
+                                      <span>BATTER</span>
+                                      <span style={{ textAlign: 'right' }}>R (B)</span>
+                                      <span style={{ textAlign: 'right' }}>SR</span>
+                                    </div>
+
+                                    {batters.map((batter, index) => {
+                                      const s = battingStats.find(item => item.playerId === batter.id)
+                                      const sr = s && s.balls > 0 ? ((s.runs / s.balls) * 100).toFixed(1) : '0.0'
+
+                                      return (
+                                        <div
+                                          key={batter.id}
+                                          style={{
+                                            display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 70px 56px',
+                                            alignItems: 'center', gap: 10, padding: '10px 11px',
+                                            marginBottom: index === 0 ? 5 : 0, borderRadius: 8,
+                                            background: batter.isStriker ? 'rgba(134, 239, 172, 0.18)' : 'transparent',
+                                            border: batter.isStriker ? '1px solid rgba(134, 239, 172, 0.55)' : '1px solid transparent'
+                                          }}
+                                        >
+                                          <div style={{
+                                            minWidth: 0, display: 'flex', alignItems: 'center', gap: 7,
+                                            color: batter.isStriker ? '#86efac' : '#f1f5f9',
+                                            fontSize: 15, fontWeight: batter.isStriker ? 800 : 600,
+                                            overflowWrap: 'anywhere'
+                                          }}>
+                                            <span>{getPlayerName(batter.id)}</span>
+                                            {batter.isStriker && <span style={{ flexShrink: 0, fontSize: 16 }}>🏏</span>}
+                                          </div>
+                                          <strong style={{
+                                            textAlign: 'right', whiteSpace: 'nowrap', fontSize: 16, fontWeight: 800,
+                                            color: batter.isStriker ? '#86efac' : '#e2e8f0',
+                                            fontVariantNumeric: 'tabular-nums'
+                                          }}>
+                                            {s?.runs || 0} ({s?.balls || 0})
+                                          </strong>
+                                          <span style={{
+                                            textAlign: 'right', fontSize: 13, fontWeight: 700,
+                                            color: batter.isStriker ? '#86efac' : '#cbd5e1',
+                                            fontVariantNumeric: 'tabular-nums'
+                                          }}>
+                                            {sr}
+                                          </span>
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                )}
+
+                                {(currentBowler || (target > 0 && !isMatchCompleted)) && (
+                                  <div style={{
+                                    marginTop: 10, paddingTop: 10,
+                                    borderTop: '1px solid rgba(203, 213, 225, 0.22)',
+                                    textAlign: 'center', color: '#cbd5e1', fontSize: 14, lineHeight: 1.6
+                                  }}>
+                                    {currentBowler && (
+                                      <div>
+                                        Bowler:{' '}
+                                        <strong style={{ color: '#ffffff', fontSize: 15 }}>
+                                          {getPlayerName(currentBowler.playerId)}
+                                        </strong>{' '}
+                                        <strong style={{ color: '#86efac', fontSize: 15, whiteSpace: 'nowrap' }}>
+                                          {currentBowler.runs}-{currentBowler.wickets} ({formatOvers(currentBowler.balls)})
+                                        </strong>
+                                      </div>
+                                    )}
+
+                                    {target > 0 && !isMatchCompleted && (
+                                      <div style={{
+                                        marginTop: 4, color: '#86efac',
+                                        fontSize: 15, fontWeight: 800
+                                      }}>
+                                        {runsNeeded > 0
+                                          ? `${runsNeeded} ${runsNeeded === 1 ? 'run' : 'runs'} needed in ${ballsRemaining} ${ballsRemaining === 1 ? 'ball' : 'balls'}`
+                                          : 'TARGET ACHIEVED!'}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                <div style={{
+                                  marginTop: 12,
+                                  paddingTop: 12,
+                                  borderTop: '1px solid rgba(203, 213, 225, 0.22)'
+                                }}>
+                                  <div style={{
+                                    color: '#ffffff',
+                                    fontSize: 12,
+                                    fontWeight: 900,
+                                    marginBottom: 10,
+                                    textAlign: 'left'
+                                  }}>
+                                    LAST 15 BALLS
+                                  </div>
+
+                                  <div className="public-ball-list">
+                                    {ballHistory.slice(-15).map((ball, index) => {
+                                      const isWicket = ball.is_wicket
+                                      const isExtra = Boolean(ball.extra_type)
+                                      const isBoundary =
+                                        Number(ball.runs_scored) === 4 ||
+                                        Number(ball.runs_scored) === 6
+
+                                      return (
+                                        <div
+                                          key={ball.id || index}
+                                          className={`public-ball ${
+                                            isWicket
+                                              ? 'wicket'
+                                              : isExtra
+                                                ? 'extra'
+                                                : isBoundary
+                                                  ? 'boundary'
+                                                  : ''
+                                          }`}
+                                          title={ball.commentary || ''}
+                                        >
+                                          {ball.label}
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div style={{
+                                margin: '0 12px 20px', padding: 15, background: '#ffffff',
+                                borderRadius: 12, border: '1px solid #dbe3ec'
+                              }}>
+                                <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🏏 BATTING</h3>
+                                <div style={{ overflowX: 'auto' }}>
+                                  <table style={{ width: '100%', minWidth: 480, borderCollapse: 'collapse', background: 'white' }}>
+                                    <thead>
+                                      <tr style={{ background: '#10243a', color: 'white' }}>
+                                        <th style={{ ...th, textAlign: 'left' }}>Batter</th>
+                                        <th style={th}>R</th>
+                                        <th style={th}>B</th>
+                                        <th style={th}>4s</th>
+                                        <th style={th}>6s</th>
+                                        <th style={th}>SR</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {currentBatterRows.map(row => (
+                                        <tr key={row.playerId} style={{
+                                          background: row.isStriker ? '#dcfce7' : 'white',
+                                          fontWeight: row.isStriker ? 'bold' : 'normal',
+                                          borderBottom: '1px solid #e2e8f0'
+                                        }}>
+                                          <td style={{ textAlign: 'left', padding: 10, whiteSpace: 'nowrap' }}>
+                                            {getPlayerName(row.playerId)}
+                                            {row.isStriker && <span style={{ marginLeft: 5, fontSize: 13 }}>🏏</span>}
+                                          </td>
+                                          <td style={td}>{row.runs}</td>
+                                          <td style={td}>{row.balls}</td>
+                                          <td style={td}>{row.fours}</td>
+                                          <td style={td}>{row.sixes}</td>
+                                          <td style={td}>
+                                            {row.balls > 0 ? ((row.runs / row.balls) * 100).toFixed(2) : '0.00'}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                      {currentBatterRows.length === 0 && (
+                                        <tr><td colSpan="6" style={{ padding: 15, textAlign: 'center' }}>Batting will appear after the first ball.</td></tr>
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+
+                              <div style={{
+                                margin: '0 12px 20px', padding: 15, background: '#ffffff',
+                                borderRadius: 12, border: '1px solid #dbe3ec'
+                              }}>
+                                <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🔴 BOWLING</h3>
+                                <div style={{ overflowX: 'auto' }}>
+                                  <table style={{ width: '100%', minWidth: 450, borderCollapse: 'collapse', background: 'white' }}>
+                                    <thead>
+                                      <tr style={{ background: '#10243a', color: 'white' }}>
+                                        <th style={{ ...th, textAlign: 'left' }}>Bowler</th>
+                                        <th style={th}>O</th>
+                                        <th style={th}>M</th>
+                                        <th style={th}>R</th>
+                                        <th style={th}>W</th>
+                                        <th style={th}>ECON</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {bowlingStats.map(row => {
+                                        const isCurrent = row.playerId === lastBall?.bowler_id
+                                        return (
+                                          <tr key={row.playerId} style={{
+                                            background: isCurrent ? '#dcfce7' : 'white',
+                                            fontWeight: isCurrent ? 'bold' : 'normal',
+                                            borderBottom: '1px solid #e2e8f0'
+                                          }}>
+                                            <td style={{ textAlign: 'left', padding: 10, whiteSpace: 'nowrap' }}>
+                                              {getPlayerName(row.playerId)}
+                                            </td>
+                                            <td style={td}>{formatOvers(row.balls)}</td>
+                                            <td style={td}>{getMaidens(row.playerId)}</td>
+                                            <td style={td}>{row.runs}</td>
+                                            <td style={td}>{row.wickets}</td>
+                                            <td style={td}>{row.balls > 0 ? ((row.runs * 6) / row.balls).toFixed(2) : '0.00'}</td>
+                                          </tr>
+                                        )
+                                      })}
+                                      {bowlingStats.length === 0 && (
+                                        <tr><td colSpan="6" style={{ padding: 15, textAlign: 'center' }}>No bowling recorded yet.</td></tr>
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+
+                              <div style={{
+                                margin: '0 12px 20px', padding: 15, background: '#ffffff',
+                                borderRadius: 12, border: '1px solid #dbe3ec'
+                              }}>
+                                <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>📊 BATTING SCORECARD</h3>
+                                <div style={{ overflowX: 'auto' }}>
+                                  <table style={{ width: '100%', minWidth: 480, borderCollapse: 'collapse', background: 'white' }}>
+                                    <thead>
+                                      <tr style={{ background: '#10243a', color: 'white' }}>
+                                        <th style={{ ...th, textAlign: 'left' }}>Batter</th>
+                                        <th style={th}>R</th>
+                                        <th style={th}>B</th>
+                                        <th style={th}>4s</th>
+                                        <th style={th}>6s</th>
+                                        <th style={th}>SR</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {rankedBatters.map(row => {
+                                        const isStriker = row.playerId === strikerId && !row.out
+                                        return (
+                                          <tr key={row.playerId} style={{
+                                            background: isStriker ? '#dcfce7' : 'white',
+                                            fontWeight: isStriker ? 'bold' : 'normal',
+                                            borderBottom: '1px solid #e2e8f0'
+                                          }}>
+                                            <td style={{ textAlign: 'left', padding: 10, whiteSpace: 'nowrap' }}>
+                                              {getPlayerName(row.playerId)}
+                                              {isStriker && <span style={{ marginLeft: 5, fontSize: 13 }}>🏏</span>}
+                                              {row.out && <span style={{ color: '#dc2626', marginLeft: 5, fontSize: 10 }}>OUT</span>}
+                                            </td>
+                                            <td style={td}>{row.runs}</td>
+                                            <td style={td}>{row.balls}</td>
+                                            <td style={td}>{row.fours}</td>
+                                            <td style={td}>{row.sixes}</td>
+                                            <td style={td}>
+                                              {row.balls > 0 ? ((row.runs / row.balls) * 100).toFixed(2) : '0.00'}
+                                            </td>
+                                          </tr>
+                                        )
+                                      })}
+                                      {rankedBatters.length === 0 && (
+                                        <tr><td colSpan="6" style={{ padding: 15, textAlign: 'center' }}>Batting scorecard will appear after the first ball.</td></tr>
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            </>
+                          )
+                        })()}
+
+                      </>
+                    ) : (
+                      <div className="public-live-score">
+                        <div className="public-score-number">VS</div>
+                        <p style={{ color: '#64748b' }}>
+                          {selectedMatch.status || 'Upcoming'}
+                        </p>
+                        <span className="public-status upcoming">
+                          UPCOMING MATCH
+                        </span>
+                      </div>
+                    )}
+
+                    {matchResult && (
+                      <div className="public-result">
+                        <h3>🏆 Match Result</h3>
+                        <p>{matchResultText}</p>
+                      </div>
+                    )}
+                  </div>
+
+                  <p className="public-refresh-note">
+                    {lastUpdated
+                      ? `Last updated: ${lastUpdated.toLocaleTimeString()} · Auto refresh every 4 seconds`
+                      : 'Updating score...'}
+                  </p>
+                </>
+              )}
             </section>
 
             <section className="next-match">
               <h2>📅 Next Match</h2>
+
               <div className="match-card">
-                <h3>
-                  {getTeamName(nextMatch.team1Id)} vs {getTeamName(nextMatch.team2Id)}
-                </h3>
-                <p>{nextMatch.name} | Round {nextMatch.round}</p>
-                <p>Upcoming Match</p>
+                {nextDatabaseMatch ? (
+                  <>
+                    <h3>
+                      {getTeamName(nextDatabaseMatch.team1_id)} vs {getTeamName(nextDatabaseMatch.team2_id)}
+                    </h3>
+                    <p>Match {nextDatabaseMatch.match_number}</p>
+                    <p>{nextDatabaseMatch.total_overs || 10} Overs Match</p>
+                    <p>{nextDatabaseMatch.status || 'Upcoming'}</p>
+                  </>
+                ) : (
+                  <>
+                    <h3>
+                      {getTeamName(nextMatch.team1Id)} vs {getTeamName(nextMatch.team2Id)}
+                    </h3>
+                    <p>{nextMatch.name} | Round {nextMatch.round}</p>
+                    <p>Upcoming Match</p>
+                  </>
+                )}
               </div>
             </section>
           </>
@@ -173,30 +1596,77 @@ function Home() {
           <section className="next-match">
             <h2>📅 Tournament Schedule</h2>
 
-            {[1, 2, 3].map(round => (
-              <div className="round-section" key={round}>
-                <h3 className="round-heading">ROUND {round}</h3>
+            {matches.length > 0 ? (
+              [1, 2, 3].map(round => {
+                const roundMatches = matches.filter(
+                  match => Number(match.round_number || 1) === round
+                )
 
-                {initialMatches
-                  .filter(match => match.round === round)
-                  .map(match => (
-                    <div className="schedule-card" key={match.id}>
-                      <div className="schedule-match-info">
-                        <span className="match-number">{match.name}</span>
-                        <span className="match-status">{match.status}</span>
+                if (roundMatches.length === 0) return null
+
+                return (
+                  <div className="round-section" key={round}>
+                    <h3 className="round-heading">ROUND {round}</h3>
+
+                    {roundMatches.map(match => {
+                      const result = matchResults.find(item => item.match_id === match.id)
+
+                      return (
+                        <div className="schedule-card" key={match.id}>
+                          <div className="schedule-match-info">
+                            <span className="match-number">Match {match.match_number}</span>
+                            <span className="match-status">
+                              {result ? 'Completed' : match.status}
+                            </span>
+                          </div>
+
+                          <div className="schedule-teams">
+                            <span>{getTeamName(match.team1_id)}</span>
+                            <strong>VS</strong>
+                            <span>{getTeamName(match.team2_id)}</span>
+                          </div>
+
+                          <p className="match-overs">
+                            {match.total_overs || 10} Overs Match
+                          </p>
+
+                          {result && (
+                            <p style={{ textAlign: 'center', fontWeight: 700 }}>
+                              {result.result_description}
+                            </p>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              })
+            ) : (
+              [1, 2, 3].map(round => (
+                <div className="round-section" key={round}>
+                  <h3 className="round-heading">ROUND {round}</h3>
+
+                  {initialMatches
+                    .filter(match => match.round === round)
+                    .map(match => (
+                      <div className="schedule-card" key={match.id}>
+                        <div className="schedule-match-info">
+                          <span className="match-number">{match.name}</span>
+                          <span className="match-status">{match.status}</span>
+                        </div>
+
+                        <div className="schedule-teams">
+                          <span>{getTeamName(match.team1Id)}</span>
+                          <strong>VS</strong>
+                          <span>{getTeamName(match.team2Id)}</span>
+                        </div>
+
+                        <p className="match-overs">10 Overs Match</p>
                       </div>
-
-                      <div className="schedule-teams">
-                        <span>{getTeamName(match.team1Id)}</span>
-                        <strong>VS</strong>
-                        <span>{getTeamName(match.team2Id)}</span>
-                      </div>
-
-                      <p className="match-overs">10 Overs Match</p>
-                    </div>
-                  ))}
-              </div>
-            ))}
+                    ))}
+                </div>
+              ))
+            )}
           </section>
         )}
 
@@ -207,9 +1677,7 @@ function Home() {
             {loadingTeams && <p className="teams-message">Loading teams...</p>}
 
             {teamError && (
-              <p className="teams-error">
-                Error loading teams: {teamError}
-              </p>
+              <p className="teams-error">Error loading teams: {teamError}</p>
             )}
 
             {!loadingTeams && !teamError && (
@@ -243,14 +1711,11 @@ function Home() {
                                 <th>Jersey No.</th>
                               </tr>
                             </thead>
-
                             <tbody>
                               {team.players.map((player, index) => (
                                 <tr key={player.id}>
                                   <td>{index + 1}</td>
-                                  <td className="player-name-cell">
-                                    {player.name}
-                                  </td>
+                                  <td className="player-name-cell">{player.name}</td>
                                   <td>{player.jersey_number || '-'}</td>
                                 </tr>
                               ))}
@@ -258,9 +1723,7 @@ function Home() {
                           </table>
                         </div>
                       ) : (
-                        <p className="no-players">
-                          No players registered yet.
-                        </p>
+                        <p className="no-players">No players registered yet.</p>
                       )}
                     </div>
                   </div>
@@ -271,33 +1734,215 @@ function Home() {
         )}
 
         {activeTab === 'Points Table' && (
-          <section className="points">
-            <h2>🏆 Points Table</h2>
+          <>
+            <section className="points">
+              <h2>🏆 Points Table</h2>
 
-            <table>
-              <thead>
-                <tr>
-                  <th>Team</th>
-                  <th>Played</th>
-                  <th>Won</th>
-                  <th>Lost</th>
-                  <th>Points</th>
-                </tr>
-              </thead>
+              {loadingPoints ? (
+                <p>Loading points table...</p>
+              ) : pointsError ? (
+                <p className="teams-error">
+                  Error loading points table: {pointsError}
+                </p>
+              ) : (
+                <div className="public-table-wrap">
+                  <table className="public-table">
+                    <thead>
+                      <tr>
+                        <th>Pos</th>
+                        <th>Team</th>
+                        <th>Played</th>
+                        <th>Won</th>
+                        <th>Lost</th>
+                        <th>Tied</th>
+                        <th>NRR</th>
+                        <th>Points</th>
+                      </tr>
+                    </thead>
 
-              <tbody>
-                {teams.map(team => (
-                  <tr key={team.id}>
-                    <td>{team.name}</td>
-                    <td>0</td>
-                    <td>0</td>
-                    <td>0</td>
-                    <td>0</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
+                    <tbody>
+                      {sortedPoints.map((row, index) => (
+                        <tr key={row.id}>
+                          <td><strong>{index + 1}</strong></td>
+                          <td className="public-player-name">{getTeamName(row.team_id)}</td>
+                          <td>{row.matches_played || 0}</td>
+                          <td>{row.matches_won || 0}</td>
+                          <td>{row.matches_lost || 0}</td>
+                          <td>{row.matches_tied || 0}</td>
+                          <td>{Number(row.net_run_rate || 0).toFixed(3)}</td>
+                          <td><strong>{row.points || 0}</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {!loadingPoints && !pointsError && sortedPoints.length === 0 && (
+                <p className="public-empty">
+                  Points table will be updated after match results are recorded.
+                </p>
+              )}
+            </section>
+
+            <section className="playoff-section">
+              <h2>🏏 TOURNAMENT PLAYOFFS</h2>
+
+              {!allLeagueMatchesCompleted ? (
+                <div className="playoff-waiting">
+                  <h3>⏳ PLAYOFFS NOT STARTED YET</h3>
+                  <p>
+                    All league round matches must be completed first.
+                  </p>
+                  <p>
+                    Top 3 teams will qualify after the final Points Table is ready.
+                  </p>
+                  <p>
+                    League matches completed: {completedLeagueMatches} / {leagueMatches.length}
+                  </p>
+                </div>
+              ) : !playoffsReady ? (
+                <div className="playoff-waiting">
+                  <h3>⏳ WAITING FOR FINAL POINTS TABLE</h3>
+                  <p>
+                    League matches are completed. The playoff chart will show the
+                    qualified teams after the Top 3 standings are available.
+                  </p>
+                </div>
+              ) : (
+                <p className="playoff-subtitle">
+                  TOP 3 TEAMS • ROAD TO THE CHAMPIONSHIP
+                </p>
+              )}
+
+              <div className="playoff-scroll">
+                <div className="playoff-chart">
+                  <div className="playoff-column-title playoff-rank-title">
+                    FINAL POINTS TABLE
+                  </div>
+
+                  <div className="playoff-column-title playoff-semi-title">
+                    SEMI FINAL
+                  </div>
+
+                  <div className="playoff-column-title playoff-final-title">
+                    GRAND FINAL
+                  </div>
+
+                  <svg
+                    className="playoff-svg"
+                    viewBox="0 0 920 520"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <marker
+                        id="playoffArrowBlue"
+                        markerWidth="9"
+                        markerHeight="9"
+                        refX="7"
+                        refY="4"
+                        orient="auto"
+                      >
+                        <path d="M0,0 L8,4 L0,8 Z" fill="#2563eb" />
+                      </marker>
+
+                      <marker
+                        id="playoffArrowGreen"
+                        markerWidth="9"
+                        markerHeight="9"
+                        refX="7"
+                        refY="4"
+                        orient="auto"
+                      >
+                        <path d="M0,0 L8,4 L0,8 Z" fill="#16a34a" />
+                      </marker>
+                    </defs>
+
+                    {/* 2nd place team -> Semi Final */}
+                    <path
+                      className="playoff-arrow-line"
+                      d="M215 297 H300 V310 H365"
+                      markerEnd="url(#playoffArrowBlue)"
+                    />
+
+                    {/* 3rd place team -> Semi Final */}
+                    <path
+                      className="playoff-arrow-line"
+                      d="M215 432 H320 V370 H365"
+                      markerEnd="url(#playoffArrowBlue)"
+                    />
+
+                    {/* 1st place team directly -> Grand Final */}
+                    <path
+                      className="playoff-arrow-line playoff-arrow-direct"
+                      d="M215 162 H625 V280 H700"
+                      markerEnd="url(#playoffArrowGreen)"
+                    />
+
+                    {/* Semi Final winner -> Grand Final */}
+                    <path
+                      className="playoff-arrow-line playoff-arrow-winner"
+                      d="M565 340 H640 V330 H700"
+                      markerEnd="url(#playoffArrowGreen)"
+                    />
+                  </svg>
+
+                  {[0, 1, 2].map(index => {
+                    const row = playoffsReady ? playoffTeams[index] : null
+                    const labels = ['🥇 1st PLACE', '🥈 2nd PLACE', '🥉 3rd PLACE']
+                    const classes = ['playoff-rank1', 'playoff-rank2', 'playoff-rank3']
+
+                    return (
+                      <div
+                        key={index}
+                        className={`playoff-node ${classes[index]}`}
+                      >
+                        <strong>{labels[index]} TEAM</strong>
+                        <small>
+                          {row ? getTeamName(row.team_id) : 'TO BE DECIDED'}
+                        </small>
+                        {row && (
+                          <>
+                            <small>{row.points || 0} Points</small>
+                            <small>NRR: {Number(row.net_run_rate || 0).toFixed(3)}</small>
+                          </>
+                        )}
+                      </div>
+                    )
+                  })}
+
+                  <div className="playoff-node playoff-semi">
+                    <div className="playoff-match-label">SEMI FINAL</div>
+                    <div className="playoff-match-team">
+                      2nd: {playoffsReady ? getTeamName(playoffTeams[1].team_id) : 'TO BE DECIDED'}
+                    </div>
+                    <div className="playoff-vs">VS</div>
+                    <div className="playoff-match-team">
+                      3rd: {playoffsReady ? getTeamName(playoffTeams[2].team_id) : 'TO BE DECIDED'}
+                    </div>
+                  </div>
+
+                  <div className="playoff-node playoff-final">
+                    <div className="playoff-match-label">🏆 GRAND FINAL</div>
+                    <div className="playoff-match-team">
+                      1st: {playoffsReady ? getTeamName(playoffTeams[0].team_id) : 'TO BE DECIDED'}
+                    </div>
+                    <div className="playoff-vs">VS</div>
+                    <div className="playoff-match-team">
+                      SEMI FINAL WINNER
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <p className="playoff-legend">
+                1st Place qualifies directly for the Grand Final.
+                <br />
+                2nd vs 3rd play the Semi Final. The winner faces 1st Place in the Grand Final.
+              </p>
+            </section>
+          </>
         )}
       </main>
 
@@ -305,13 +1950,13 @@ function Home() {
         <h3>📞 Support & Contact</h3>
 
         <div className="contact-list">
-          <a href="tel:+917057305097">
-            Prashant Kagankar: +91 70573 05097
-          </a>
+          <div style={{ margin: '4px 0' }}>
+            <strong>Prashant Kagankar:</strong> +91 70573 05097
+          </div>
 
-          <a href="tel:+918879292858">
-            Anil Bamne: +91 88792 92858
-          </a>
+          <div style={{ margin: '4px 0' }}>
+            <strong>Anil Bamne:</strong> +91 88792 92858
+          </div>
         </div>
 
         <p>© 2026 Shivjyot Cricket Mandal - Tawarewadi</p>

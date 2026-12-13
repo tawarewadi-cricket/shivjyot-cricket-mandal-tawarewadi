@@ -1,194 +1,1930 @@
-
-import { useState } from 'react'
-import { initialTeams } from './teams'
+import { useState, useEffect } from 'react'
+import { supabase } from './supabaseClient'
 import './App.css'
 
-function Admin() {
-  const [teams, setTeams] = useState(initialTeams)
-  const [selectedTeam, setSelectedTeam] = useState(1)
-  const [playerName, setPlayerName] = useState('')
-  const [jerseyNumber, setJerseyNumber] = useState('')
-
-  const currentTeam = teams.find(
-    team => team.id === Number(selectedTeam)
+function SupportFooter() {
+  return (
+    <footer className="footer">
+      <h3>📞 Support &amp; Contact</h3>
+      <div className="contact-list">
+        <a href="tel:+917057305097">
+          <strong>Prashant Kagankar:</strong> +91 70573 05097
+        </a>
+        <a href="tel:+918879292858">
+          <strong>Anil Bamne:</strong> +91 88792 92858
+        </a>
+      </div>
+      <p>© 2026 Shivjyot Cricket Mandal - Tawarewadi</p>
+    </footer>
   )
+}
 
-  const updateTeam = (field, value) => {
-    setTeams(previous =>
-      previous.map(team =>
-        team.id === Number(selectedTeam)
-          ? { ...team, [field]: value }
-          : team
+function Admin() {
+  const [adminName, setAdminName] = useState('')
+  const [adminCode, setAdminCode] = useState('')
+  const [password, setPassword] = useState('')
+  const [adminToken, setAdminToken] = useState(() => {
+    try {
+      return localStorage.getItem('shivjyot_admin_session_token') || ''
+    } catch {
+      return ''
+    }
+  })
+
+  const [loginError, setLoginError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [lockSeconds, setLockSeconds] = useState(0)
+  const [matches, setMatches] = useState([])
+  const [teams, setTeams] = useState([])
+  const [players, setPlayers] = useState([])
+  const [dataReady, setDataReady] = useState(false)
+
+  const [selectedMatch, setSelectedMatch] = useState(() => {
+    try {
+      return localStorage.getItem('shivjyot_selected_match') || ''
+    } catch {
+      return ''
+    }
+  })
+
+  const [inningsList, setInningsList] = useState([])
+  const [currentInnings, setCurrentInnings] = useState(null)
+  const [deliveries, setDeliveries] = useState([])
+  const [battingTeam, setBattingTeam] = useState('')
+  const [bowlingTeam, setBowlingTeam] = useState('')
+  const [striker, setStriker] = useState('')
+  const [nonStriker, setNonStriker] = useState('')
+  const [bowler, setBowler] = useState('')
+  const [wicketType, setWicketType] = useState('Bowled')
+  const [battingOrder, setBattingOrder] = useState([])
+  const [orderMessage, setOrderMessage] = useState('')
+  const [editingBall, setEditingBall] = useState(null)
+  const [editRuns, setEditRuns] = useState('0')
+  const [editExtraType, setEditExtraType] = useState('')
+  const [editExtraRuns, setEditExtraRuns] = useState('0')
+  const [editIsWicket, setEditIsWicket] = useState(false)
+  const [editWicketType, setEditWicketType] = useState('Bowled')
+  const [editMessage, setEditMessage] = useState('')
+  const [message, setMessage] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [tieDecision, setTieDecision] = useState('Super Over')
+  const [tiePending, setTiePending] = useState(false)
+  const [resultSaving, setResultSaving] = useState(false)
+  const [matchResult, setMatchResult] = useState(null)
+
+  useEffect(() => {
+    if (lockSeconds <= 0) return
+    const timer = setInterval(() => {
+      setLockSeconds(value => Math.max(0, value - 1))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [lockSeconds])
+
+  // LOGIN
+  const handleLogin = async (e) => {
+    e.preventDefault()
+    if (loading || lockSeconds > 0) return
+
+    if (!adminName.trim() || !adminCode || !password) {
+      setLoginError('Please fill all fields.')
+      return
+    }
+
+    if (!/^[0-9]{4}$/.test(adminCode)) {
+      setLoginError('Admin Code must be exactly 4 digits.')
+      return
+    }
+
+    setLoading(true)
+    setLoginError('')
+
+    const { data, error } = await supabase.rpc('admin_login', {
+      p_name: adminName.trim(),
+      p_code: adminCode,
+      p_password: password
+    })
+
+    if (error) {
+      setLoginError(error.message)
+    } else if (data?.status === 'success') {
+      localStorage.setItem('shivjyot_admin_session_token', data.token)
+      setAdminToken(data.token)
+      setPassword('')
+      setAdminCode('')
+    } else if (data?.status === 'locked') {
+      setLockSeconds(data.seconds || 15)
+      setLoginError('Too many wrong attempts.')
+      setPassword('')
+      setAdminCode('')
+    } else {
+      setLoginError(
+        `Incorrect details. ${data?.attempts_left ?? 0} attempts left.`
+      )
+      setPassword('')
+      setAdminCode('')
+    }
+
+    setLoading(false)
+  }
+
+  // LOGOUT
+  const handleLogout = () => {
+    localStorage.removeItem('shivjyot_admin_session_token')
+    localStorage.removeItem('shivjyot_selected_match')
+
+    Object.keys(localStorage).forEach(key => {
+      if (key.startsWith('shivjyot_live_')) {
+        localStorage.removeItem(key)
+      }
+    })
+
+    setAdminToken('')
+    setAdminName('')
+    setAdminCode('')
+    setPassword('')
+    setSelectedMatch('')
+    setCurrentInnings(null)
+    setDeliveries([])
+    setInningsList([])
+    setBattingOrder([])
+    setStriker('')
+    setNonStriker('')
+    setBowler('')
+    setEditingBall(null)
+    setMessage('')
+    setDataReady(false)
+    setTiePending(false)
+    setMatchResult(null)
+  }
+
+  // LOAD DATA
+  useEffect(() => {
+    if (!adminToken) return
+    let active = true
+
+    const loadData = async () => {
+      setDataReady(false)
+      setMessage('Loading tournament data...')
+
+      const [m, t, p] = await Promise.all([
+        supabase.from('matches').select('*').order('match_number'),
+        supabase.from('teams').select('id, name'),
+        supabase.from('players')
+          .select('id, team_id, name, jersey_number, batting_order')
+          .order('batting_order')
+      ])
+
+      if (!active) return
+
+      if (m.error || t.error || p.error) {
+        setMessage(m.error?.message || t.error?.message || p.error?.message)
+        return
+      }
+
+      setMatches(m.data || [])
+      setTeams(t.data || [])
+      setPlayers(p.data || [])
+      setDataReady(true)
+      setMessage('')
+    }
+
+    loadData()
+    return () => { active = false }
+  }, [adminToken])
+
+  const matchData = matches.find(m => m.id === selectedMatch)
+  const teamName = id => teams.find(t => t.id === id)?.name || 'Select Team'
+  const teamPlayers = teamId => players.filter(p => p.team_id === teamId)
+  const battingPlayers = teamPlayers(battingTeam)
+  const bowlingPlayers = teamPlayers(bowlingTeam)
+
+  const dismissedPlayerIds = [
+    ...new Set(
+      deliveries
+        .filter(ball => ball.is_wicket && ball.striker_id)
+        .map(ball => ball.striker_id)
+    )
+  ]
+
+  const selectBatter = (role, playerId) => {
+    if (playerId && dismissedPlayerIds.includes(playerId)) {
+      const player = players.find(p => p.id === playerId)
+      const confirmed = window.confirm(
+        `${player?.name || 'This player'} was previously given OUT. Has the umpire overturned the decision, allowing this player to bat again?`
+      )
+      if (!confirmed) return
+    }
+
+    if (role === 'striker') setStriker(playerId)
+    else setNonStriker(playerId)
+  }
+
+  const savePlayerSelections = (inningsId, s, ns, b) => {
+    if (!inningsId) return
+    localStorage.setItem(
+      `shivjyot_live_${inningsId}`,
+      JSON.stringify({ striker: s, nonStriker: ns, bowler: b })
+    )
+  }
+
+  // OPEN INNINGS
+  const openInnings = async (innings) => {
+    setCurrentInnings(innings)
+    setBattingTeam(innings.batting_team_id)
+    setBowlingTeam(innings.bowling_team_id)
+    setEditingBall(null)
+
+    const savedSelection = (() => {
+      try {
+        return JSON.parse(
+          localStorage.getItem(`shivjyot_live_${innings.id}`) || '{}'
+        )
+      } catch {
+        return {}
+      }
+    })()
+
+    const validBatters = teamPlayers(innings.batting_team_id)
+    const validBowlers = teamPlayers(innings.bowling_team_id)
+
+    const savedBowler = validBowlers.some(p => p.id === savedSelection.bowler)
+      ? savedSelection.bowler
+      : ''
+
+    setBowler(savedBowler)
+
+    const [ballResult, orderResult] = await Promise.all([
+      supabase.from('deliveries')
+        .select('*')
+        .eq('innings_id', innings.id)
+        .order('created_at'),
+      supabase.from('innings_batting_order')
+        .select('player_id, batting_position')
+        .eq('innings_id', innings.id)
+        .order('batting_position')
+    ])
+
+    if (ballResult.error) {
+      setMessage(ballResult.error.message)
+      return
+    }
+
+    const loadedDeliveries = ballResult.data || []
+    setDeliveries(loadedDeliveries)
+
+    if (orderResult.error) {
+      setMessage(orderResult.error.message)
+      return
+    }
+
+    let loadedBattingOrder = []
+
+    if (orderResult.data?.length) {
+      loadedBattingOrder = orderResult.data
+        .map(row => validBatters.find(p => p.id === row.player_id))
+        .filter(Boolean)
+    } else {
+      loadedBattingOrder = [...validBatters].sort(
+        (a, b) => (a.batting_order || 999) - (b.batting_order || 999)
+      )
+    }
+
+    setBattingOrder(loadedBattingOrder)
+
+    const loadedDismissedIds = [
+      ...new Set(
+        loadedDeliveries
+          .filter(ball => ball.is_wicket && ball.striker_id)
+          .map(ball => ball.striker_id)
+      )
+    ]
+
+    const availableBatters = loadedBattingOrder.filter(
+      player => !loadedDismissedIds.includes(player.id)
+    )
+
+    const savedStriker = availableBatters.some(
+      player => player.id === savedSelection.striker
+    ) ? savedSelection.striker : ''
+
+    const savedNonStriker = availableBatters.some(
+      player =>
+        player.id === savedSelection.nonStriker &&
+        player.id !== savedStriker
+    ) ? savedSelection.nonStriker : ''
+
+    const defaultStriker = savedStriker || availableBatters[0]?.id || ''
+    const defaultNonStriker = savedNonStriker ||
+      availableBatters.find(player => player.id !== defaultStriker)?.id || ''
+
+    setStriker(defaultStriker)
+    setNonStriker(defaultNonStriker)
+  }
+
+  // LOAD MATCH RESULT
+  const loadMatchResult = async (matchId) => {
+    const { data, error } = await supabase
+      .from('match_results')
+      .select('*')
+      .eq('match_id', matchId)
+      .maybeSingle()
+
+    if (error) {
+      setMessage(error.message)
+      return
+    }
+
+    setMatchResult(data || null)
+    setTiePending(
+      Boolean(
+        data?.is_tied &&
+        data?.tie_decision === 'Super Over' &&
+        !data?.winner_team_id
       )
     )
   }
 
-  const addPlayer = () => {
-    if (!playerName.trim()) {
-      alert('Please enter player name')
+  // LOAD MATCH INNINGS
+  const loadInnings = async (matchId) => {
+    if (!matchId) return
+
+    setMessage('Loading match...')
+    setTiePending(false)
+    setMatchResult(null)
+
+    const [inningsResult] = await Promise.all([
+      supabase.from('innings')
+        .select('*')
+        .eq('match_id', matchId)
+        .order('innings_number'),
+      loadMatchResult(matchId)
+    ])
+
+    if (inningsResult.error) {
+      setMessage(inningsResult.error.message)
       return
     }
 
-    if (currentTeam.players.length >= 16) {
-      alert('Maximum 16 players allowed')
+    const list = inningsResult.data || []
+    setInningsList(list)
+    const live = list.find(i => i.status === 'Live')
+
+    if (live) {
+      await openInnings(live)
+    } else {
+      setCurrentInnings(null)
+      setDeliveries([])
+      setBattingOrder([])
+      setStriker('')
+      setNonStriker('')
+      setBowler('')
+      setEditingBall(null)
+
+      if (list.length === 1) {
+        setBattingTeam(list[0].bowling_team_id)
+        setBowlingTeam(list[0].batting_team_id)
+      } else if (list.length === 0) {
+        const selected = matches.find(m => m.id === matchId)
+        if (selected) {
+          setBattingTeam(selected.team1_id)
+          setBowlingTeam(selected.team2_id)
+        }
+      }
+    }
+
+    setMessage('')
+  }
+
+  useEffect(() => {
+    if (!adminToken || !dataReady || !selectedMatch) return
+
+    if (!matches.some(m => m.id === selectedMatch)) {
+      setSelectedMatch('')
+      localStorage.removeItem('shivjyot_selected_match')
       return
     }
 
-    const newPlayer = {
-      id: Date.now(),
-      name: playerName.trim(),
-      jerseyNumber,
-      battingPosition: currentTeam.players.length + 1
+    loadInnings(selectedMatch)
+  }, [adminToken, dataReady, selectedMatch])
+
+  // SCORE
+  const totalRuns = deliveries.reduce(
+    (sum, ball) => sum +
+      Number(ball.runs_scored || 0) +
+      Number(ball.extra_runs || 0), 0
+  )
+
+  const totalWickets = deliveries.filter(ball => ball.is_wicket).length
+  const legalBalls = deliveries.filter(ball => ball.is_legal_ball).length
+  const oversText = `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`
+
+  const getBallLabel = ball => {
+    const runs = Number(ball.runs_scored || 0)
+    const extraRuns = Number(ball.extra_runs || 0)
+    const extraType = (ball.extra_type || '').toLowerCase()
+
+    if (ball.is_wicket) return 'W'
+    if (extraType === 'wide') return extraRuns > 1 ? `WD+${extraRuns - 1}` : 'WD'
+    if (extraType === 'no ball' || extraType === 'noball') return `NB+${runs + extraRuns}`
+    if (extraType === 'bye') return `B${extraRuns}`
+    if (extraType === 'leg bye') return `LB${extraRuns}`
+    if (runs === 0) return '•'
+    return String(runs + extraRuns)
+  }
+
+  const ballHistory = (() => {
+    let legalCount = 0
+    return deliveries.map(ball => {
+      const overNumber = Math.floor(legalCount / 6) + 1
+      const ballNumber = (legalCount % 6) + 1
+      if (ball.is_legal_ball) legalCount += 1
+      return { ...ball, overNumber, ballNumber, label: getBallLabel(ball) }
+    })
+  })()
+
+  const extras = deliveries.reduce(
+    (sum, ball) => sum + Number(ball.extra_runs || 0), 0
+  )
+
+  // IPL STYLE BATTING STATISTICS
+  const battingStats = battingPlayers.map(player => {
+    const playerBalls = deliveries.filter(ball => ball.striker_id === player.id)
+    const runs = playerBalls.reduce(
+      (sum, ball) => sum + Number(ball.runs_scored || 0), 0
+    )
+    const ballsFaced = playerBalls.filter(
+      ball => ball.extra_type !== 'Wide'
+    ).length
+    const fours = playerBalls.filter(
+      ball => Number(ball.runs_scored || 0) === 4
+    ).length
+    const sixes = playerBalls.filter(
+      ball => Number(ball.runs_scored || 0) === 6
+    ).length
+    const isOut = dismissedPlayerIds.includes(player.id)
+    const strikeRate = ballsFaced > 0
+      ? ((runs / ballsFaced) * 100).toFixed(2)
+      : '0.00'
+
+    return {
+      ...player, runs, ballsFaced, fours, sixes, strikeRate, isOut,
+      isStriker: player.id === striker
+    }
+  }).sort((a, b) => {
+    if (b.runs !== a.runs) return b.runs - a.runs
+    const difference = Number(b.strikeRate) - Number(a.strikeRate)
+    if (difference !== 0) return difference
+    return (a.batting_order || 999) - (b.batting_order || 999)
+  })
+
+  // IPL STYLE BOWLING STATISTICS
+  const bowlingStats = bowlingPlayers.map(player => {
+    const playerBalls = deliveries.filter(ball => ball.bowler_id === player.id)
+    const legal = playerBalls.filter(ball => ball.is_legal_ball).length
+
+    const conceded = playerBalls.reduce((sum, ball) => {
+      const extraType = ball.extra_type
+      const chargedRuns = Number(ball.runs_scored || 0) +
+        (extraType === 'Bye' || extraType === 'Leg Bye'
+          ? 0 : Number(ball.extra_runs || 0))
+      return sum + chargedRuns
+    }, 0)
+
+    const wickets = playerBalls.filter(
+      ball => ball.is_wicket &&
+        !['Run Out', 'Retired Out'].includes(ball.wicket_type)
+    ).length
+
+    const overMap = new Map()
+    let legalBallsBefore = 0
+
+    deliveries.forEach(ball => {
+      const overNumber = Math.floor(legalBallsBefore / 6)
+
+      if (ball.bowler_id === player.id) {
+        if (!overMap.has(overNumber)) {
+          overMap.set(overNumber, { legalBalls: 0, runs: 0 })
+        }
+
+        const overData = overMap.get(overNumber)
+        overData.runs += Number(ball.runs_scored || 0) +
+          (ball.extra_type === 'Bye' || ball.extra_type === 'Leg Bye'
+            ? 0 : Number(ball.extra_runs || 0))
+
+        if (ball.is_legal_ball) overData.legalBalls += 1
+      }
+
+      if (ball.is_legal_ball) legalBallsBefore += 1
+    })
+
+    const maidens = [...overMap.values()].filter(
+      over => over.legalBalls === 6 && over.runs === 0
+    ).length
+
+    const economy = legal > 0 ? (conceded * 6 / legal).toFixed(2) : '0.00'
+
+    return {
+      ...player, legal,
+      overs: `${Math.floor(legal / 6)}.${legal % 6}`,
+      maidens, runs: conceded, wickets, economy,
+      isCurrentBowler: player.id === bowler
+    }
+  }).filter(player => playerBallsExist(player.id))
+
+  function playerBallsExist(playerId) {
+    return deliveries.some(ball => ball.bowler_id === playerId)
+  }
+
+  const targetRuns = Number(currentInnings?.target_runs || 0)
+  const requiredRuns = Math.max(0, targetRuns - totalRuns)
+  const remainingBalls = Math.max(
+    0, (Number(matchData?.total_overs || 0) * 6) - legalBalls
+  )
+  const requiredRunRate = remainingBalls > 0
+    ? (requiredRuns * 6 / remainingBalls).toFixed(2)
+    : '0.00'
+
+  const targetReached = currentInnings?.innings_number === 2 &&
+    targetRuns > 0 && totalRuns >= targetRuns
+
+  // CURRENT BATTER STATISTICS
+  const getBatterScore = playerId => {
+    const playerBalls = deliveries.filter(ball => ball.striker_id === playerId)
+    const runs = playerBalls.reduce(
+      (sum, ball) => sum + Number(ball.runs_scored || 0), 0
+    )
+    const balls = playerBalls.filter(ball => ball.extra_type !== 'Wide').length
+    return `${runs} (${balls})`
+  }
+
+  const strikerPlayer = battingPlayers.find(player => player.id === striker)
+  const nonStrikerPlayer = battingPlayers.find(player => player.id === nonStriker)
+  const currentBowlerStats = bowlingStats.find(player => player.id === bowler)
+
+  // GET INNINGS SCORE
+  const getInningsScore = async (inningsId) => {
+    const { data, error } = await supabase
+      .from('deliveries')
+      .select('runs_scored, extra_runs, is_wicket, is_legal_ball')
+      .eq('innings_id', inningsId)
+
+    if (error) throw error
+    const balls = data || []
+
+    return {
+      runs: balls.reduce(
+        (sum, ball) => sum +
+          Number(ball.runs_scored || 0) +
+          Number(ball.extra_runs || 0), 0
+      ),
+      wickets: balls.filter(ball => ball.is_wicket).length,
+      legalBalls: balls.filter(ball => ball.is_legal_ball).length
+    }
+  }
+
+  // SAVE FINAL MATCH RESULT
+  const saveFinalResult = async ({
+    winnerTeamId, resultType, description, winningMargin, isTied, decision
+  }) => {
+    if (!matchData || resultSaving) return
+
+    setResultSaving(true)
+    setMessage('Saving match result...')
+
+    const { data, error } = await supabase.rpc('admin_save_match_result', {
+      p_token: adminToken,
+      p_match_id: selectedMatch,
+      p_winner_team_id: winnerTeamId,
+      p_result_type: resultType,
+      p_result_description: description,
+      p_winning_margin: winningMargin,
+      p_is_tied: isTied,
+      p_tie_decision: decision
+    })
+
+    if (error) {
+      setMessage(error.message)
+      setResultSaving(false)
+      return
     }
 
-    updateTeam('players', [...currentTeam.players, newPlayer])
+    if (data?.status === 'unauthorized') {
+      handleLogout()
+      setResultSaving(false)
+      return
+    }
 
-    setPlayerName('')
-    setJerseyNumber('')
+    if (data?.status !== 'success') {
+      setMessage(data?.status || 'Could not save match result.')
+      setResultSaving(false)
+      return
+    }
+
+    const finalMatch = Boolean(data.match_completed)
+
+    if (finalMatch) {
+      const { data: pointsData, error: pointsError } = await supabase.rpc(
+        'admin_recalculate_points_table', { p_token: adminToken }
+      )
+
+      if (pointsError) {
+        setMessage(`Result saved, but points table update failed: ${pointsError.message}`)
+      } else if (pointsData?.status !== 'success') {
+        setMessage(`Result saved, but points table update failed: ${pointsData?.status || 'Unknown error'}`)
+      } else {
+        setMessage('Match result saved! Points table updated successfully.')
+      }
+    } else {
+      setMessage('Match tied! Super Over is pending. Super Over scoring will be added separately.')
+    }
+
+    const { data: updatedMatches } = await supabase
+      .from('matches').select('*').order('match_number')
+
+    if (updatedMatches) setMatches(updatedMatches)
+    await loadMatchResult(selectedMatch)
+    setTiePending(!finalMatch && decision === 'Super Over')
+    setResultSaving(false)
+  }
+
+  // FINISH MATCH
+  const finishMatch = async () => {
+    if (!matchData || inningsList.length < 2 || resultSaving) return
+
+    const firstInnings = inningsList.find(item => Number(item.innings_number) === 1)
+    const secondInnings = inningsList.find(item => Number(item.innings_number) === 2)
+
+    if (!firstInnings || !secondInnings ||
+      firstInnings.status !== 'Completed' ||
+      secondInnings.status !== 'Completed') {
+      setMessage('Both innings must be completed first.')
+      return
+    }
+
+    setResultSaving(true)
+    setMessage('Calculating match result...')
+
+    try {
+      const firstScore = await getInningsScore(firstInnings.id)
+      const secondScore = await getInningsScore(secondInnings.id)
+
+      if (secondScore.runs > firstScore.runs) {
+        const wicketsRemaining = Math.max(0, 10 - secondScore.wickets)
+        const ballsRemaining = Math.max(
+          0, (Number(matchData.total_overs) * 6) - secondScore.legalBalls
+        )
+        const margin = `Won by ${wicketsRemaining} wickets (${ballsRemaining} balls remaining)`
+        setResultSaving(false)
+        await saveFinalResult({
+          winnerTeamId: secondInnings.batting_team_id,
+          resultType: 'Win', description: margin, winningMargin: margin,
+          isTied: false, decision: null
+        })
+        return
+      }
+
+      if (firstScore.runs > secondScore.runs) {
+        const runDifference = firstScore.runs - secondScore.runs
+        const margin = `Won by ${runDifference} runs`
+        setResultSaving(false)
+        await saveFinalResult({
+          winnerTeamId: firstInnings.batting_team_id,
+          resultType: 'Win', description: margin, winningMargin: margin,
+          isTied: false, decision: null
+        })
+        return
+      }
+
+      setResultSaving(false)
+      setTiePending(true)
+      setTieDecision('Super Over')
+      setMessage('Match tied! Select how to decide the match.')
+    } catch (error) {
+      setMessage(error.message || 'Could not calculate match result.')
+      setResultSaving(false)
+    }
+  }
+
+  // SAVE TIE DECISION
+  const saveTieDecision = async () => {
+    if (!matchData || resultSaving) return
+    await saveFinalResult({
+      winnerTeamId: null,
+      resultType: 'Tie',
+      description: tieDecision === '1 Point Each'
+        ? 'Match tied - 1 point each'
+        : 'Match tied - Super Over required',
+      winningMargin: 'Tie',
+      isTied: true,
+      decision: tieDecision
+    })
+  }
+
+  // START INNINGS
+  const startInnings = async () => {
+    if (!matchData) {
+      setMessage('Please select a match first.')
+      return
+    }
+
+    const number = inningsList.length + 1
+    if (number > 2) {
+      setMessage('Both innings already created.')
+      return
+    }
+
+    let selectedBattingTeam = battingTeam
+    let selectedBowlingTeam = bowlingTeam
+
+    if (number === 2) {
+      const firstInnings = inningsList.find(i => Number(i.innings_number) === 1)
+
+      if (!firstInnings) {
+        setMessage('First innings record was not found.')
+        return
+      }
+
+      if (firstInnings.status !== 'Completed') {
+        setMessage('First innings must be completed before starting the second innings.')
+        return
+      }
+
+      selectedBattingTeam = firstInnings.bowling_team_id
+      selectedBowlingTeam = firstInnings.batting_team_id
+      setBattingTeam(selectedBattingTeam)
+      setBowlingTeam(selectedBowlingTeam)
+    }
+
+    if (!selectedBattingTeam || !selectedBowlingTeam) {
+      setMessage('Select match and both teams.')
+      return
+    }
+
+    if (selectedBattingTeam === selectedBowlingTeam) {
+      setMessage('Batting and bowling teams must be different.')
+      return
+    }
+
+    if (!teamPlayers(selectedBattingTeam).length ||
+      !teamPlayers(selectedBowlingTeam).length) {
+      setMessage('Players must be registered for both teams first.')
+      return
+    }
+
+    setSaving(true)
+    setMessage('Starting innings...')
+
+    const { data, error } = await supabase.rpc('admin_start_innings', {
+      p_token: adminToken,
+      p_match_id: selectedMatch,
+      p_innings_number: number,
+      p_batting_team_id: selectedBattingTeam,
+      p_bowling_team_id: selectedBowlingTeam
+    })
+
+    if (error) {
+      setMessage(error.message)
+      setSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success') {
+      setMessage(data?.status || 'Could not start innings.')
+      if (data?.status === 'unauthorized') handleLogout()
+      setSaving(false)
+      return
+    }
+
+    let targetMessage = ''
+
+    if (number === 2) {
+      const { data: targetData, error: targetError } = await supabase.rpc(
+        'admin_set_innings_target', { p_token: adminToken, p_innings_id: data.innings_id }
+      )
+
+      if (targetError) {
+        targetMessage = `Innings started, but target could not be set: ${targetError.message}`
+      } else if (targetData?.status !== 'success') {
+        targetMessage = `Innings started, but target could not be set: ${targetData?.status || 'Unknown error'}`
+      }
+    }
+
+    const { data: newInnings, error: fetchError } = await supabase
+      .from('innings').select('*').eq('id', data.innings_id).single()
+
+    if (fetchError) {
+      setMessage(fetchError.message)
+    } else {
+      setInningsList(previous => [...previous, newInnings])
+      await openInnings(newInnings)
+      setMessage(
+        targetMessage ||
+        (number === 2
+          ? `Second innings started! ${teamName(selectedBattingTeam)} need ${newInnings.target_runs} runs to win.`
+          : 'First innings started!')
+      )
+    }
+
+    setSaving(false)
+  }
+
+  // SAVE BATTING ORDER
+  const saveBattingOrder = async () => {
+    if (!currentInnings || battingOrder.length === 0) {
+      setOrderMessage('No players in batting order.')
+      return
+    }
+
+    setSaving(true)
+    setOrderMessage('Saving batting order...')
+
+    const { data, error } = await supabase.rpc('admin_save_batting_order', {
+      p_token: adminToken,
+      p_innings_id: currentInnings.id,
+      p_player_ids: battingOrder.map(p => p.id)
+    })
+
+    if (error) {
+      setOrderMessage(error.message)
+    } else if (data?.status === 'success') {
+      setOrderMessage('Batting order saved successfully!')
+    } else {
+      setOrderMessage(data?.status || 'Could not save batting order.')
+      if (data?.status === 'unauthorized') handleLogout()
+    }
+
+    setSaving(false)
   }
 
   const movePlayer = (index, direction) => {
-    const players = [...currentTeam.players]
-    const newIndex = index + direction
-
-    if (newIndex < 0 || newIndex >= players.length) return
-
-    ;[players[index], players[newIndex]] =
-      [players[newIndex], players[index]]
-
-    const updatedPlayers = players.map((player, i) => ({
-      ...player,
-      battingPosition: i + 1
-    }))
-
-    updateTeam('players', updatedPlayers)
+    const next = [...battingOrder]
+    const target = index + direction
+    if (target < 0 || target >= next.length) return
+    ;[next[index], next[target]] = [next[target], next[index]]
+    setBattingOrder(next)
+    setOrderMessage('Order changed. Press SAVE BATTING ORDER.')
   }
 
-  const deletePlayer = (playerId) => {
-    const updatedPlayers = currentTeam.players
-      .filter(player => player.id !== playerId)
-      .map((player, index) => ({
-        ...player,
-        battingPosition: index + 1
-      }))
+  // RECORD BALL
+  const recordBall = async (type) => {
+    if (!currentInnings || saving) return
 
-    updateTeam('players', updatedPlayers)
+    if (targetReached) {
+      setMessage('Target achieved! No more deliveries can be recorded.')
+      return
+    }
+
+    if (!striker || !nonStriker || !bowler) {
+      setMessage('Select striker, non-striker and bowler first.')
+      return
+    }
+
+    if (striker === nonStriker) {
+      setMessage('Striker and non-striker must be different.')
+      return
+    }
+
+    if (currentInnings.status !== 'Live') {
+      setMessage('This innings is not live.')
+      return
+    }
+
+    let runs = 0
+    let extraType = null
+    let extraRuns = 0
+    let isWicket = false
+    let selectedWicketType = null
+
+    if (['0', '1', '2', '3', '4', '6'].includes(type)) {
+      runs = Number(type)
+    } else if (type === 'WD') {
+      extraType = 'Wide'
+      extraRuns = 1
+    } else if (type === 'NB') {
+      extraType = 'No Ball'
+      extraRuns = 1
+    } else if (type === 'W') {
+      isWicket = true
+      selectedWicketType = wicketType
+    }
+
+    setSaving(true)
+    setMessage('Saving delivery...')
+
+    const { data, error } = await supabase.rpc('admin_record_delivery', {
+      p_token: adminToken,
+      p_innings_id: currentInnings.id,
+      p_striker_id: striker,
+      p_non_striker_id: nonStriker,
+      p_bowler_id: bowler,
+      p_runs_scored: runs,
+      p_extra_type: extraType,
+      p_extra_runs: extraRuns,
+      p_is_wicket: isWicket,
+      p_wicket_type: selectedWicketType,
+      p_commentary: type === 'W' ? `Wicket - ${wicketType}` : type
+    })
+
+    if (error) {
+      setMessage(error.message)
+      setSaving(false)
+      return
+    }
+
+    if (data?.status === 'unauthorized') {
+      setMessage('Admin session expired. Login again.')
+      handleLogout()
+      setSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success') {
+      setMessage(data?.status || 'Could not save delivery.')
+      setSaving(false)
+      return
+    }
+
+    let inningsCompletionMessage = ''
+
+    if (currentInnings.innings_number === 2 && targetRuns > 0) {
+      const { data: ballRows, error: scoreError } = await supabase
+        .from('deliveries')
+        .select('runs_scored, extra_runs')
+        .eq('innings_id', currentInnings.id)
+
+      if (scoreError) {
+        setMessage(scoreError.message)
+        setSaving(false)
+        return
+      }
+
+      const updatedRuns = (ballRows || []).reduce(
+        (sum, ball) => sum +
+          Number(ball.runs_scored || 0) +
+          Number(ball.extra_runs || 0), 0
+      )
+
+      if (updatedRuns >= targetRuns) {
+        const { data: completionData, error: completionError } =
+          await supabase.rpc('admin_complete_innings', {
+            p_token: adminToken,
+            p_innings_id: currentInnings.id
+          })
+
+        if (completionError) {
+          setMessage(`Ball saved, but innings completion failed: ${completionError.message}`)
+          setSaving(false)
+          return
+        }
+
+        if (completionData?.status !== 'success' &&
+          completionData?.status !== 'target_not_reached') {
+          setMessage(`Ball saved, but innings completion failed: ${completionData?.status}`)
+          setSaving(false)
+          return
+        }
+
+        inningsCompletionMessage = 'Target achieved!'
+      }
+    }
+
+    const [ballResult, inningsResult] = await Promise.all([
+      supabase.from('deliveries')
+        .select('*')
+        .eq('innings_id', currentInnings.id)
+        .order('created_at'),
+      supabase.from('innings')
+        .select('*')
+        .eq('id', currentInnings.id)
+        .single()
+    ])
+
+    if (ballResult.error || inningsResult.error) {
+      setMessage(ballResult.error?.message || inningsResult.error?.message)
+      setSaving(false)
+      return
+    }
+
+    const newBalls = ballResult.data || []
+    const updatedInnings = inningsResult.data
+
+    setDeliveries(newBalls)
+    setCurrentInnings(updatedInnings)
+    setInningsList(previous =>
+      previous.map(item => item.id === updatedInnings.id ? updatedInnings : item)
+    )
+
+    const newLegalBalls = newBalls.filter(b => b.is_legal_ball).length
+    let nextStriker = striker
+    let nextNonStriker = nonStriker
+
+    if (!isWicket && (runs + extraRuns) % 2 === 1) {
+      nextStriker = nonStriker
+      nextNonStriker = striker
+    }
+
+    if (newLegalBalls > 0 && newLegalBalls % 6 === 0) {
+      const temp = nextStriker
+      nextStriker = nextNonStriker
+      nextNonStriker = temp
+      setBowler('')
+    }
+
+    if (isWicket) {
+      const newlyDismissedIds = [
+        ...new Set(
+          newBalls
+            .filter(ball => ball.is_wicket && ball.striker_id)
+            .map(ball => ball.striker_id)
+        )
+      ]
+
+      const orderedPlayers = battingOrder.length
+        ? battingOrder
+        : [...battingPlayers].sort(
+            (a, b) => (a.batting_order || 999) - (b.batting_order || 999)
+          )
+
+      const dismissedIndex = orderedPlayers.findIndex(
+        player => player.id === striker
+      )
+
+      const candidates = dismissedIndex >= 0
+        ? [
+            ...orderedPlayers.slice(dismissedIndex + 1),
+            ...orderedPlayers.slice(0, dismissedIndex)
+          ]
+        : orderedPlayers
+
+      const nextAvailableBatter = candidates.find(
+        player =>
+          !newlyDismissedIds.includes(player.id) &&
+          player.id !== nextNonStriker
+      )
+
+      setStriker(nextAvailableBatter?.id || '')
+      setNonStriker(nextNonStriker)
+    } else {
+      setStriker(nextStriker)
+      setNonStriker(nextNonStriker)
+    }
+
+    if (updatedInnings.status === 'Completed') {
+      setStriker('')
+      setNonStriker('')
+      setBowler('')
+      setCurrentInnings(null)
+      setDeliveries([])
+      setBattingOrder([])
+
+      const refreshedInnings = await supabase
+        .from('innings')
+        .select('*')
+        .eq('match_id', selectedMatch)
+        .order('innings_number')
+
+      if (!refreshedInnings.error) {
+        setInningsList(refreshedInnings.data || [])
+      }
+
+      if (updatedInnings.innings_number === 1) {
+        setMessage('First innings completed! Start the second innings.')
+      } else {
+        setMessage(
+          inningsCompletionMessage ||
+          'Second innings completed! Calculating match result...'
+        )
+        setTimeout(() => finishMatch(), 300)
+      }
+    } else {
+      setMessage(
+        isWicket
+          ? 'Wicket saved! Next batter selected automatically.'
+          : 'Ball saved successfully!'
+      )
+    }
+
+    setSaving(false)
   }
 
+  // EDIT BALL
+  const startEditBall = ball => {
+    setEditingBall(ball)
+    setEditRuns(String(ball.runs_scored || 0))
+    setEditExtraType(ball.extra_type || '')
+    setEditExtraRuns(String(ball.extra_runs || 0))
+    setEditIsWicket(Boolean(ball.is_wicket))
+    setEditWicketType(ball.wicket_type || 'Bowled')
+    setEditMessage('')
+  }
+
+  const cancelEditBall = () => {
+    setEditingBall(null)
+    setEditMessage('')
+  }
+
+  const saveEditedBall = async () => {
+    if (!editingBall || saving) return
+
+    const runs = Number(editRuns)
+    const extraRuns = Number(editExtraRuns)
+
+    if (!Number.isInteger(runs) || !Number.isInteger(extraRuns) ||
+      runs < 0 || extraRuns < 0) {
+      setEditMessage('Runs must be zero or a positive whole number.')
+      return
+    }
+
+    if (['Wide', 'No Ball'].includes(editExtraType) && extraRuns < 1) {
+      setEditMessage('Wide and No Ball must have at least 1 extra run.')
+      return
+    }
+
+    setSaving(true)
+    setEditMessage('Updating ball...')
+
+    const commentary = editIsWicket
+      ? `Wicket - ${editWicketType}`
+      : editExtraType ? `${editExtraType}` : String(runs)
+
+    const { data, error } = await supabase.rpc('admin_edit_delivery', {
+      p_token: adminToken,
+      p_delivery_id: editingBall.id,
+      p_runs_scored: runs,
+      p_extra_type: editExtraType || null,
+      p_extra_runs: extraRuns,
+      p_is_wicket: editIsWicket,
+      p_wicket_type: editIsWicket ? editWicketType : null,
+      p_commentary: commentary
+    })
+
+    if (error) {
+      setEditMessage(error.message)
+      setSaving(false)
+      return
+    }
+
+    if (data?.status === 'unauthorized') {
+      setEditMessage('Admin session expired. Login again.')
+      handleLogout()
+      setSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success') {
+      setEditMessage(data?.status || 'Could not update ball.')
+      setSaving(false)
+      return
+    }
+
+    const [ballResult, inningsResult] = await Promise.all([
+      supabase.from('deliveries')
+        .select('*')
+        .eq('innings_id', currentInnings.id)
+        .order('created_at'),
+      supabase.from('innings')
+        .select('*')
+        .eq('id', currentInnings.id)
+        .single()
+    ])
+
+    if (ballResult.error) {
+      setEditMessage(ballResult.error.message)
+    } else {
+      setDeliveries(ballResult.data || [])
+    }
+
+    if (inningsResult.error) {
+      setEditMessage(inningsResult.error.message)
+    } else {
+      setCurrentInnings(inningsResult.data)
+      setInningsList(previous =>
+        previous.map(item => item.id === inningsResult.data.id
+          ? inningsResult.data : item)
+      )
+    }
+
+    if (!ballResult.error && !inningsResult.error) {
+      setEditingBall(null)
+      setEditMessage('')
+      setMessage('Ball updated successfully!')
+    }
+
+    setSaving(false)
+  }
+
+  useEffect(() => {
+    if (!currentInnings) return
+    savePlayerSelections(currentInnings.id, striker, nonStriker, bowler)
+  }, [currentInnings, striker, nonStriker, bowler])
+
+  // LOGIN SCREEN
+  if (!adminToken) {
+    return (
+      <div className="admin-page">
+        <header className="header">
+          <h1>🏏 SHIVJYOT CRICKET MANDAL</h1>
+          <p>ADMIN LOGIN</p>
+        </header>
+
+        <main className="container">
+          <section className="teams-section">
+            <h2>🔐 Admin Login</h2>
+            <form onSubmit={handleLogin}>
+              <label>Admin Name</label>
+              <input
+                value={adminName}
+                onChange={e => setAdminName(e.target.value)}
+                placeholder="Enter Admin Name"
+                disabled={loading || lockSeconds > 0}
+              />
+
+              <label>Admin Code (4 Digits)</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={adminCode}
+                onChange={e => setAdminCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="Enter 4 digit code"
+                disabled={loading || lockSeconds > 0}
+              />
+
+              <label>Password</label>
+              <input
+                type="password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                placeholder="Enter Password"
+                disabled={loading || lockSeconds > 0}
+              />
+
+              {loginError && <p style={{ color: 'red' }}>{loginError}</p>}
+              {lockSeconds > 0 && (
+                <p style={{ color: 'red' }}>Try again in {lockSeconds} seconds.</p>
+              )}
+
+              <button className="admin-button" type="submit" disabled={loading || lockSeconds > 0}>
+                {loading ? 'Checking...' : 'LOGIN'}
+              </button>
+            </form>
+          </section>
+        </main>
+
+        <SupportFooter />
+      </div>
+    )
+  }
+
+  if (!dataReady) {
+    return (
+      <div className="admin-page">
+        <header className="header">
+          <h1>🏏 SHIVJYOT CRICKET MANDAL</h1>
+          <p>CRICKET SCORING PANEL</p>
+        </header>
+        <main className="container">
+          <section className="teams-section">
+            <h2>{message || 'Loading tournament data...'}</h2>
+          </section>
+        </main>
+        <SupportFooter />
+      </div>
+    )
+  }
+
+  const firstInnings = inningsList.find(item => Number(item.innings_number) === 1)
+  const secondInnings = inningsList.find(item => Number(item.innings_number) === 2)
+
+  const bothInningsCompleted = inningsList.length >= 2 &&
+    firstInnings?.status === 'Completed' &&
+    secondInnings?.status === 'Completed'
+
+  const matchCompleted = matchData?.status === 'Completed' ||
+    (matchResult && !matchResult.is_tied && matchResult.winner_team_id)
+
+  // DASHBOARD
   return (
     <div className="admin-page">
-
       <header className="header">
         <h1>🏏 SHIVJYOT CRICKET MANDAL</h1>
-        <p>ADMIN PANEL</p>
+        <p>CRICKET SCORING PANEL</p>
+        <button className="admin-button" onClick={handleLogout}>LOGOUT</button>
       </header>
 
       <main className="container">
-
         <section className="teams-section">
-          <h2>⚙️ Team Management</h2>
+          <h2>🏏 LIVE SCORING</h2>
 
-          <label>Select Team</label>
+          <label>Select Match</label>
           <select
-            value={selectedTeam}
-            onChange={e => setSelectedTeam(Number(e.target.value))}
+            value={selectedMatch}
+            onChange={e => {
+              const matchId = e.target.value
+              setSelectedMatch(matchId)
+              setTiePending(false)
+              setMatchResult(null)
+              if (matchId) localStorage.setItem('shivjyot_selected_match', matchId)
+              else localStorage.removeItem('shivjyot_selected_match')
+            }}
+            style={{
+              height: 42, padding: '8px 12px', fontSize: 14,
+              borderRadius: 8, marginBottom: 12
+            }}
           >
-            {teams.map(team => (
-              <option key={team.id} value={team.id}>
-                {team.name}
+            <option value="">-- Select Match --</option>
+            {matches.map(match => (
+              <option key={match.id} value={match.id}>
+                Match {match.match_number}: {teamName(match.team1_id)} vs {teamName(match.team2_id)} ({match.status})
               </option>
             ))}
           </select>
 
-          <label>Team Name</label>
-          <input
-            type="text"
-            value={currentTeam.name}
-            onChange={e => updateTeam('name', e.target.value)}
-          />
+          {matchData && (
+            <>
+              {currentInnings ? (
+                <>
+                  {/* LIVE SCORE DISPLAY - MATCHES THE PUBLIC LIVE SCORE DESIGN */}
+                  <div className="public-live-card" style={{ margin: '12px 0 20px', overflow: 'hidden', borderRadius: 17, background: '#fff', border: '1px solid #dbe3ed', boxShadow: '0 7px 22px rgba(15, 23, 42, .08)' }}>
+                    <div className="public-live-top" style={{ padding: 17, color: '#fff', background: 'linear-gradient(120deg, #101d36, #1e3a5f)' }}>
+                      <h3 style={{ margin: '0 0 7px', color: '#fff', fontSize: 18 }}>{teamName(currentInnings.batting_team_id)} vs {teamName(currentInnings.bowling_team_id)}</h3>
+                      <p style={{ margin: 0, color: '#dbeafe', fontSize: 13 }}>
+                        Match {matchData.match_number} | {currentInnings.innings_number === 1 ? '1st Innings' : '2nd Innings'}
+                      </p>
+                    </div>
 
-          <label>Team Owner</label>
-          <input
-            type="text"
-            value={currentTeam.owner}
-            placeholder="Enter team owner name"
-            onChange={e => updateTeam('owner', e.target.value)}
-          />
+                    <div style={{
+                      background: 'linear-gradient(145deg, #15324f, #1f4d73)',
+                      color: 'white', padding: '14px 14px 12px',
+                      margin: '0', boxShadow: '0 4px 12px rgba(15, 35, 55, 0.15)'
+                    }}>
+                      <div style={{
+                        display: 'flex', justifyContent: 'space-between',
+                        alignItems: 'flex-start', gap: 12, paddingBottom: 12,
+                        borderBottom: '1px solid rgba(203, 213, 225, 0.22)',
+                        position: 'relative'
+                      }}>
+                        <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
+                          <span className={`public-status ${currentInnings.status === 'Completed' ? 'completed' : ''}`} style={{
+                            display: 'inline-block', padding: '4px 15px', borderRadius: 20,
+                            fontSize: 10, fontWeight: 900,
+                            background: currentInnings.status === 'Completed' ? '#e2e8f0' : '#dcfce7',
+                            color: currentInnings.status === 'Completed' ? '#475569' : '#166534',
+                            position: 'absolute', left: '50%',
+                            transform: 'translateX(-50%)', margin: 0, zIndex: 2
+                          }}>
+                            {currentInnings.status === 'Completed' ? 'INNINGS COMPLETED' : '● LIVE'}
+                          </span>
+                          <div style={{
+                            fontSize: 22, fontWeight: 800, lineHeight: 1.2,
+                            marginTop: 8, color: '#ffffff', overflowWrap: 'anywhere'
+                          }}>
+                            {teamName(currentInnings.batting_team_id)}
+                          </div>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: '#bfdbfe', marginTop: 3 }}>
+                            {currentInnings.innings_number === 1 ? '1st Innings' : '2nd Innings'}
+                          </div>
+                          {currentInnings.innings_number === 2 && targetRuns > 0 && (
+                            <div style={{ fontSize: 12, fontWeight: 700, color: '#bfdbfe', marginTop: 3 }}>
+                              Target: {targetRuns}
+                            </div>
+                          )}
+                        </div>
+
+                        <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                          <div style={{ fontSize: 36, lineHeight: 1.1, fontWeight: 800, color: '#ffffff' }}>
+                            {totalRuns}/{totalWickets}
+                          </div>
+                          <div style={{ fontSize: 14, fontWeight: 700, color: '#dbeafe', marginTop: 3 }}>
+                            ({oversText}/{matchData.total_overs} ov)
+                          </div>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: '#bfdbfe', marginTop: 4 }}>
+                            Extras: {extras} | RR: {legalBalls > 0 ? (totalRuns * 6 / legalBalls).toFixed(2) : '0.00'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ width: '100%', maxWidth: 420, margin: '12px auto 0' }}>
+                        <div style={{
+                          display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 70px 56px',
+                          gap: 10, padding: '0 11px 4px', color: '#94a3b8',
+                          fontSize: 11, fontWeight: 700, letterSpacing: 0.5
+                        }}>
+                          <span>BATTER</span>
+                          <span style={{ textAlign: 'right' }}>R (B)</span>
+                          <span style={{ textAlign: 'right' }}>SR</span>
+                        </div>
+                        {[
+                          { id: striker, player: strikerPlayer, isStriker: true },
+                          { id: nonStriker, player: nonStrikerPlayer, isStriker: false }
+                        ].filter(batter => batter.id && batter.player).map((batter, index) => {
+                          const stats = battingStats.find(player => player.id === batter.id)
+                          const runs = stats?.runs || 0
+                          const balls = stats?.ballsFaced || 0
+                          const strikeRate = balls > 0 ? ((runs / balls) * 100).toFixed(1) : '0.0'
+                          return (
+                            <div key={batter.id} style={{
+                              display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 70px 56px',
+                              alignItems: 'center', gap: 10, padding: '10px 11px',
+                              marginBottom: index === 0 ? 5 : 0, borderRadius: 8,
+                              background: batter.isStriker ? 'rgba(134, 239, 172, 0.18)' : 'transparent',
+                              border: batter.isStriker ? '1px solid rgba(134, 239, 172, 0.55)' : '1px solid transparent'
+                            }}>
+                              <div style={{
+                                minWidth: 0, display: 'flex', alignItems: 'center', gap: 7,
+                                color: batter.isStriker ? '#86efac' : '#f1f5f9',
+                                fontSize: 15, fontWeight: batter.isStriker ? 800 : 600,
+                                overflowWrap: 'anywhere'
+                              }}>
+                                <span>{batter.player.name}</span>
+                                {batter.isStriker && <span style={{ flexShrink: 0, fontSize: 16 }}>🏏</span>}
+                              </div>
+                              <strong style={{
+                                textAlign: 'right', whiteSpace: 'nowrap', fontSize: 16, fontWeight: 800,
+                                color: batter.isStriker ? '#86efac' : '#e2e8f0',
+                                fontVariantNumeric: 'tabular-nums'
+                              }}>
+                                {runs} ({balls})
+                              </strong>
+                              <span style={{
+                                textAlign: 'right', fontSize: 13, fontWeight: 700,
+                                color: batter.isStriker ? '#86efac' : '#cbd5e1',
+                                fontVariantNumeric: 'tabular-nums'
+                              }}>
+                                {strikeRate}
+                              </span>
+                            </div>
+                          )
+                        })}
+                        {!strikerPlayer && !nonStrikerPlayer && (
+                          <div style={{ textAlign: 'center', padding: 12, color: '#cbd5e1', fontSize: 13 }}>
+                            Select striker and non-striker below.
+                          </div>
+                        )}
+                      </div>
+
+                      {currentBowlerStats && (
+                        <div style={{
+                          marginTop: 10, paddingTop: 10,
+                          borderTop: '1px solid rgba(203, 213, 225, 0.22)',
+                          textAlign: 'center', color: '#cbd5e1', fontSize: 14, lineHeight: 1.6
+                        }}>
+                          Bowler:{' '}
+                          <strong style={{ color: '#ffffff', fontSize: 15 }}>{currentBowlerStats.name}</strong>{' '}
+                          <strong style={{ color: '#86efac', fontSize: 15, whiteSpace: 'nowrap' }}>
+                            {currentBowlerStats.runs}-{currentBowlerStats.wickets} ({currentBowlerStats.overs})
+                          </strong>
+                        </div>
+                      )}
+
+                      {currentInnings.innings_number === 2 && targetRuns > 0 && (
+                        <div style={{
+                          marginTop: 10, textAlign: 'center', color: '#86efac',
+                          fontSize: 15, fontWeight: 800, lineHeight: 1.5
+                        }}>
+                          {!targetReached
+                            ? `${requiredRuns} ${requiredRuns === 1 ? 'run' : 'runs'} needed in ${remainingBalls} ${remainingBalls === 1 ? 'ball' : 'balls'}`
+                            : 'TARGET ACHIEVED!'}
+                        </div>
+                      )}
+
+                      <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid rgba(203, 213, 225, 0.22)' }}>
+                        <div style={{ color: '#ffffff', fontSize: 12, fontWeight: 900, marginBottom: 10, textAlign: 'left' }}>
+                          LAST 15 BALLS
+                        </div>
+                        <div className="public-ball-list">
+                          {ballHistory.slice(-15).map((ball, index) => {
+                            const isWicket = ball.is_wicket
+                            const isExtra = Boolean(ball.extra_type)
+                            const isBoundary = Number(ball.runs_scored) === 4 || Number(ball.runs_scored) === 6
+                            return (
+                              <div
+                                key={ball.id || index}
+                                className={`public-ball ${isWicket ? 'wicket' : isExtra ? 'extra' : isBoundary ? 'boundary' : ''}`}
+                                title={ball.commentary || ''}
+                              >
+                                {ball.label}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* PLAYER SELECTIONS */}
+                  <div className="player-selection-grid">
+                    <div className="player-selection-field">
+                      <label className="player-role-label striker-role-label">🏏 STRIKER</label>
+                      <select
+                        value={striker}
+                        onChange={e => selectBatter('striker', e.target.value)}
+                        className="player-role-select striker-role-select"
+                      >
+                        <option value="">Select Striker</option>
+                        {battingPlayers.map(p => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} {p.jersey_number ? `(#${p.jersey_number})` : ''}
+                            {dismissedPlayerIds.includes(p.id) ? ' (Previously OUT)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="player-selection-field">
+                      <label className="player-role-label non-striker-role-label">👤 NON-STRIKER</label>
+                      <select
+                        value={nonStriker}
+                        onChange={e => selectBatter('nonStriker', e.target.value)}
+                        className="player-role-select non-striker-role-select"
+                      >
+                        <option value="">Select Non-Striker</option>
+                        {battingPlayers.map(p => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} {p.jersey_number ? `(#${p.jersey_number})` : ''}
+                            {dismissedPlayerIds.includes(p.id) ? ' (Previously OUT)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="player-selection-field">
+                      <label className="player-role-label bowler-role-label">🎯 BOWLER</label>
+                      <select
+                        value={bowler}
+                        onChange={e => setBowler(e.target.value)}
+                        className="player-role-select bowler-role-select"
+                      >
+                        <option value="">Select Bowler</option>
+                        {bowlingPlayers.map(p => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} {p.jersey_number ? `(#${p.jersey_number})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="player-selection-field">
+                      <label className="player-role-label wicket-role-label">⚡ WICKET TYPE</label>
+                      <select
+                        value={wicketType}
+                        onChange={e => setWicketType(e.target.value)}
+                        className="player-role-select wicket-role-select"
+                      >
+                        {[
+                          'Bowled', 'Caught', 'LBW', 'Run Out',
+                          'Stumped', 'Hit Wicket', 'Retired Out'
+                        ].map(type => <option key={type} value={type}>{type}</option>)}
+                      </select>
+                    </div>
+                  </div>
+
+                  <h3 style={{ marginTop: 18, marginBottom: 10, fontSize: 18, color: '#10243a' }}>
+                    Update Ball
+                  </h3>
+
+                  <div style={{
+                    display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10
+                  }}>
+                    {['0', '1', '2', '3', '4', '6', 'W', 'WD', 'NB'].map(value => (
+                      <button
+                        key={value}
+                        className="admin-button"
+                        disabled={
+                          saving || targetReached ||
+                          currentInnings.status !== 'Live' ||
+                          legalBalls >= matchData.total_overs * 6 ||
+                          totalWickets >= 10
+                        }
+                        onClick={() => recordBall(value)}
+                        style={{
+                          minHeight: 48, fontSize: 19, borderRadius: 9,
+                          background: value === 'W' ? '#dc2626'
+                            : value === 'WD' || value === 'NB' ? '#d97706'
+                            : undefined
+                        }}
+                      >
+                        {value}
+                      </button>
+                    ))}
+                  </div>
+
+                  <p style={{ marginTop: 8, fontSize: 12, color: '#64748b' }}>
+                    WD = Wide | NB = No Ball | W = Wicket
+                  </p>
+
+                  {/* BATTING SCORECARD */}
+                  <div style={{
+                    marginTop: 24, padding: 15, background: '#ffffff',
+                    borderRadius: 12, border: '1px solid #dbe3ec'
+                  }}>
+                    <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🏏 BATTING</h3>
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{
+                        width: '100%', minWidth: 480,
+                        borderCollapse: 'collapse', background: 'white'
+                      }}>
+                        <thead>
+                          <tr style={{ background: '#10243a', color: 'white' }}>
+                            <th style={{ textAlign: 'left', padding: 10 }}>Batter</th>
+                            <th style={{ padding: 10 }}>R</th>
+                            <th style={{ padding: 10 }}>B</th>
+                            <th style={{ padding: 10 }}>4s</th>
+                            <th style={{ padding: 10 }}>6s</th>
+                            <th style={{ padding: 10 }}>SR</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {battingStats.map(player => (
+                            <tr key={player.id} style={{
+                              background: player.isStriker ? '#dcfce7' : 'white',
+                              fontWeight: player.isStriker ? 'bold' : 'normal',
+                              borderBottom: '1px solid #e2e8f0'
+                            }}>
+                              <td style={{ textAlign: 'left', padding: 10, whiteSpace: 'nowrap' }}>
+                                {player.name}
+                                {player.isStriker && <span style={{ marginLeft: 5, fontSize: 13 }}>🏏</span>}
+                                {player.isOut && <span style={{ color: '#dc2626', marginLeft: 5, fontSize: 10 }}>OUT</span>}
+                              </td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.runs}</td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.ballsFaced}</td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.fours}</td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.sixes}</td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.strikeRate}</td>
+                            </tr>
+                          ))}
+                          {battingStats.length === 0 && (
+                            <tr><td colSpan="6" style={{ padding: 15, textAlign: 'center' }}>No batting players found.</td></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                    <p style={{ fontSize: 12, marginTop: 10, color: '#64748b' }}>
+                      🏏 = Striker | R = Runs | B = Balls | SR = Strike Rate
+                    </p>
+                  </div>
+
+                  {/* BOWLING SCORECARD */}
+                  <div style={{
+                    marginTop: 20, padding: 15, background: '#ffffff',
+                    borderRadius: 12, border: '1px solid #dbe3ec'
+                  }}>
+                    <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🎯 BOWLING</h3>
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{
+                        width: '100%', minWidth: 450,
+                        borderCollapse: 'collapse', background: 'white'
+                      }}>
+                        <thead>
+                          <tr style={{ background: '#10243a', color: 'white' }}>
+                            <th style={{ textAlign: 'left', padding: 10 }}>Bowler</th>
+                            <th style={{ padding: 10 }}>O</th>
+                            <th style={{ padding: 10 }}>M</th>
+                            <th style={{ padding: 10 }}>R</th>
+                            <th style={{ padding: 10 }}>W</th>
+                            <th style={{ padding: 10 }}>ECON</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {bowlingStats.map(player => (
+                            <tr key={player.id} style={{
+                              background: player.isCurrentBowler ? '#dcfce7' : 'white',
+                              fontWeight: player.isCurrentBowler ? 'bold' : 'normal',
+                              borderBottom: '1px solid #e2e8f0'
+                            }}>
+                              <td style={{ textAlign: 'left', padding: 10, whiteSpace: 'nowrap' }}>{player.name}</td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.overs}</td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.maidens}</td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.runs}</td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.wickets}</td>
+                              <td style={{ textAlign: 'center', padding: 10 }}>{player.economy}</td>
+                            </tr>
+                          ))}
+                          {bowlingStats.length === 0 && (
+                            <tr><td colSpan="6" style={{ padding: 15, textAlign: 'center' }}>No bowling recorded yet.</td></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                    <p style={{ fontSize: 12, marginTop: 10, color: '#64748b' }}>
+                      O = Overs | M = Maidens | R = Runs | W = Wickets | ECON = Economy
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {inningsList.length === 0 && (
+                    <>
+                      <h3>Start First Innings</h3>
+                      <label>Batting Team</label>
+                      <select value={battingTeam} onChange={e => setBattingTeam(e.target.value)}>
+                        <option value="">Select Batting Team</option>
+                        {[matchData.team1_id, matchData.team2_id].map(id => (
+                          <option key={id} value={id}>{teamName(id)}</option>
+                        ))}
+                      </select>
+                      <label>Bowling Team</label>
+                      <select value={bowlingTeam} onChange={e => setBowlingTeam(e.target.value)}>
+                        <option value="">Select Bowling Team</option>
+                        {[matchData.team1_id, matchData.team2_id].map(id => (
+                          <option key={id} value={id}>{teamName(id)}</option>
+                        ))}
+                      </select>
+                      <button className="admin-button" onClick={startInnings} disabled={saving}>
+                        {saving ? 'STARTING...' : 'START FIRST INNINGS'}
+                      </button>
+                    </>
+                  )}
+
+                  {inningsList.length === 1 && (
+                    <>
+                      <h3>Start Second Innings</h3>
+                      <div style={{
+                        padding: 12, margin: '12px 0',
+                        background: '#e0f2fe', borderRadius: 8
+                      }}>
+                        <p>First Innings: <strong>{teamName(firstInnings?.batting_team_id)}</strong></p>
+                        <p>Second Innings Batting: <strong>{teamName(firstInnings?.bowling_team_id)}</strong></p>
+                        <p>Second Innings Bowling: <strong>{teamName(firstInnings?.batting_team_id)}</strong></p>
+                        <p style={{ marginBottom: 0 }}>Teams are automatically reversed for the second innings.</p>
+                      </div>
+                      <button className="admin-button" onClick={startInnings} disabled={saving || firstInnings?.status !== 'Completed'}>
+                        {saving ? 'STARTING...' : 'START SECOND INNINGS'}
+                      </button>
+                    </>
+                  )}
+
+                  {bothInningsCompleted && !matchCompleted && !tiePending && (
+                    <div style={{ padding: 16, marginTop: 16, borderRadius: 10, background: '#e0f2fe' }}>
+                      <h3>Both Innings Completed</h3>
+                      <p>Match result is ready to calculate.</p>
+                      <button className="admin-button" onClick={finishMatch} disabled={resultSaving}>
+                        {resultSaving ? 'CALCULATING...' : 'CALCULATE MATCH RESULT'}
+                      </button>
+                    </div>
+                  )}
+
+                  {tiePending && (
+                    <div style={{
+                      padding: 16, marginTop: 16, borderRadius: 10,
+                      background: '#fff7ed', border: '1px solid #f59e0b'
+                    }}>
+                      <h3>Match Tied!</h3>
+                      <p>Select how the tie should be decided.</p>
+                      <label>Tie Decision</label>
+                      <select value={tieDecision} onChange={e => setTieDecision(e.target.value)} disabled={resultSaving}>
+                        <option value="Super Over">Super Over</option>
+                        <option value="1 Point Each">1 Point Each</option>
+                      </select>
+                      <button className="admin-button" onClick={saveTieDecision} disabled={resultSaving}>
+                        {resultSaving ? 'SAVING...' : 'SAVE TIE DECISION'}
+                      </button>
+                      {matchResult?.tie_decision === 'Super Over' && (
+                        <p style={{ marginTop: 12 }}>Super Over selected. Match is waiting for Super Over scoring.</p>
+                      )}
+                    </div>
+                  )}
+
+                  {matchCompleted && (
+                    <div style={{ padding: 16, marginTop: 16, borderRadius: 10, background: '#dcfce7' }}>
+                      <h3>Match Completed</h3>
+                      <p>Winner: <strong>{teamName(matchResult?.winner_team_id)}</strong></p>
+                      <p>Result: <strong>{matchResult?.winning_margin || matchResult?.result_description || 'Completed'}</strong></p>
+                      <p>Points table has been updated.</p>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )}
+
+          {message && <p style={{ marginTop: 14, fontWeight: 'bold' }}>{message}</p>}
         </section>
 
-        <section className="teams-section">
-          <h2>👥 Players Registration</h2>
+        {currentInnings && (
+          <section className="teams-section">
+            <h2>🔢 MANUAL BATTING ORDER</h2>
+            <p>↑ ↓ se batting position badlo. Phir Save dabao.</p>
 
-          <p>
-            Registered Players: {currentTeam.players.length} / 16
-          </p>
-
-          <label>Player Name</label>
-          <input
-            type="text"
-            placeholder="Enter player name"
-            value={playerName}
-            onChange={e => setPlayerName(e.target.value)}
-          />
-
-          <label>Jersey Number</label>
-          <input
-            type="number"
-            placeholder="Enter jersey number"
-            value={jerseyNumber}
-            onChange={e => setJerseyNumber(e.target.value)}
-          />
-
-          <button
-            className="admin-button"
-            onClick={addPlayer}
-            disabled={currentTeam.players.length >= 16}
-          >
-            + Add Player
-          </button>
-        </section>
-
-        <section className="teams-section">
-          <h2>🏏 Batting Sequence</h2>
-          <p>Change player order using the arrows.</p>
-
-          {currentTeam.players.length === 0 ? (
-            <p>No players registered yet.</p>
-          ) : (
-            currentTeam.players.map((player, index) => (
-              <div className="admin-player" key={player.id}>
-                <div>
-                  <strong>{player.battingPosition}. {player.name}</strong>
-                  <p>Jersey: {player.jerseyNumber || '-'}</p>
-                </div>
-
-                <div className="player-actions">
-                  <button
-                    onClick={() => movePlayer(index, -1)}
-                    disabled={index === 0}
-                  >
-                    ↑
-                  </button>
-
-                  <button
-                    onClick={() => movePlayer(index, 1)}
-                    disabled={index === currentTeam.players.length - 1}
-                  >
-                    ↓
-                  </button>
-
-                  <button
-                    onClick={() => deletePlayer(player.id)}
-                  >
-                    Delete
-                  </button>
+            {battingOrder.map((player, index) => (
+              <div key={player.id} style={{
+                display: 'flex', justifyContent: 'space-between',
+                alignItems: 'center', gap: 10, padding: 10,
+                marginBottom: 8, border: '1px solid #ddd', borderRadius: 8
+              }}>
+                <strong>
+                  {index + 1}. {player.name}
+                  {player.jersey_number ? ` (#${player.jersey_number})` : ''}
+                </strong>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" onClick={() => movePlayer(index, -1)} disabled={index === 0}>↑</button>
+                  <button type="button" onClick={() => movePlayer(index, 1)} disabled={index === battingOrder.length - 1}>↓</button>
                 </div>
               </div>
-            ))
-          )}
-        </section>
+            ))}
 
+            <button className="admin-button" onClick={saveBattingOrder} disabled={saving || battingOrder.length === 0}>
+              SAVE BATTING ORDER
+            </button>
+            {orderMessage && <p>{orderMessage}</p>}
+          </section>
+        )}
+
+        {currentInnings && (
+          <section className="teams-section">
+            <h2>📋 BALL HISTORY</h2>
+            <p>
+              Total: <strong>{totalRuns}/{totalWickets}</strong>
+              {' '} | Overs: <strong>{oversText}</strong>
+              {' '} | Extras: <strong>{extras}</strong>
+            </p>
+
+            <div style={{ overflowX: 'auto' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ball</th><th>Runs</th><th>Extra</th><th>Wicket</th><th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...deliveries].reverse().map(ball => (
+                    <tr key={ball.id}>
+                      <td>{ball.ball_number}</td>
+                      <td>{ball.runs_scored}</td>
+                      <td>{ball.extra_type || '-'}{ball.extra_runs ? ` (+${ball.extra_runs})` : ''}</td>
+                      <td>{ball.is_wicket ? ball.wicket_type : '-'}</td>
+                      <td>
+                        <button type="button" onClick={() => startEditBall(ball)} disabled={saving}>EDIT</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {editingBall && (
+              <div style={{
+                marginTop: 20, padding: 16,
+                border: '2px solid #d97706', borderRadius: 10
+              }}>
+                <h3>Edit Ball #{editingBall.ball_number}</h3>
+                <label>Batsman Runs</label>
+                <input type="number" min="0" step="1" value={editRuns} onChange={e => setEditRuns(e.target.value)} />
+
+                <label>Extra Type</label>
+                <select value={editExtraType} onChange={e => setEditExtraType(e.target.value)}>
+                  <option value="">No Extra</option>
+                  <option value="Wide">Wide</option>
+                  <option value="No Ball">No Ball</option>
+                  <option value="Bye">Bye</option>
+                  <option value="Leg Bye">Leg Bye</option>
+                </select>
+
+                <label>Extra Runs</label>
+                <input type="number" min="0" step="1" value={editExtraRuns} onChange={e => setEditExtraRuns(e.target.value)} />
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 14 }}>
+                  <input type="checkbox" checked={editIsWicket} onChange={e => setEditIsWicket(e.target.checked)} />
+                  Wicket
+                </label>
+
+                {editIsWicket && (
+                  <>
+                    <label>Wicket Type</label>
+                    <select value={editWicketType} onChange={e => setEditWicketType(e.target.value)}>
+                      {[
+                        'Bowled', 'Caught', 'LBW', 'Run Out',
+                        'Stumped', 'Hit Wicket', 'Retired Out'
+                      ].map(type => <option key={type} value={type}>{type}</option>)}
+                    </select>
+                  </>
+                )}
+
+                <div style={{
+                  display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 16
+                }}>
+                  <button className="admin-button" onClick={saveEditedBall} disabled={saving}>
+                    {saving ? 'SAVING...' : 'SAVE CHANGES'}
+                  </button>
+                  <button
+                    type="button"
+                    className="admin-button"
+                    onClick={cancelEditBall}
+                    disabled={saving}
+                    style={{ background: '#64748b' }}
+                  >
+                    CANCEL
+                  </button>
+                </div>
+
+                {editMessage && <p style={{ fontWeight: 'bold', marginTop: 10 }}>{editMessage}</p>}
+              </div>
+            )}
+          </section>
+        )}
       </main>
+
+      <SupportFooter />
     </div>
   )
 }
