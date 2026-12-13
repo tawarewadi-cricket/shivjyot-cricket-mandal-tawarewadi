@@ -1,3 +1,4 @@
+
 import './App.css'
 import { useState, useEffect } from 'react'
 import {
@@ -95,7 +96,6 @@ function Home() {
   const getPlayerName = (playerId) =>
     players.find(player => player.id === playerId)?.name || 'Unknown Player'
 
-  // Load all public tournament data independently.
   useEffect(() => {
     let isMounted = true
 
@@ -312,7 +312,6 @@ function Home() {
     ? matchResults.find(result => result.match_id === selectedMatch.id)
     : null
 
-  // Calculate the winning margin and include the winning team's name.
   const matchResultText = (() => {
     if (!matchResult) return ''
 
@@ -321,8 +320,6 @@ function Home() {
     const winnerName = getTeamName(matchResult.winner_team_id)
     const description = (matchResult.result_description || '').trim()
 
-    // If the saved description already contains the winning margin,
-    // add the winner's team name when it is missing.
     if (description) {
       if (
         description.toLowerCase().includes(winnerName.toLowerCase()) &&
@@ -425,7 +422,6 @@ function Home() {
       if (Number(ball.runs_scored) === 6) row.sixes += 1
 
       if (ball.is_wicket) {
-        // Run out me non-striker bhi out ho sakta hai
         const outId = ball.dismissed_player_id || playerId
 
         if (!stats[outId]) {
@@ -525,8 +521,6 @@ function Home() {
     return Number(b.net_run_rate || 0) - Number(a.net_run_rate || 0)
   })
 
-  // League rounds are considered complete only when every scheduled
-  // league match (Rounds 1, 2 and 3) has a completed result/status.
   const leagueMatches = matches.filter(match =>
     Number(match.round_number || 1) >= 1 &&
     Number(match.round_number || 1) <= 3
@@ -547,7 +541,6 @@ function Home() {
     leagueMatches.length > 0 &&
     completedLeagueMatches === leagueMatches.length
 
-  // Only the top THREE teams qualify for playoffs.
   const playoffTeams = sortedPoints.slice(0, 3)
 
   const playoffsReady =
@@ -1159,7 +1152,6 @@ function Home() {
                           const lastBall = inningsDeliveries[inningsDeliveries.length - 1]
                           const outIds = battingStats.filter(s => s.out).map(s => s.playerId)
 
-                          // Admin ne jo players DB me save kiye hain wahi dikhao (live innings me).
                           const inningsIsLive =
                             (selectedInnings.status || '').toLowerCase() === 'live'
                           const hasSavedPlayers = inningsIsLive && Boolean(
@@ -1177,7 +1169,6 @@ function Home() {
                             nonStrikerId = selectedInnings.current_non_striker_id || ''
                             currentBowlerId = selectedInnings.current_bowler_id || ''
                           } else if (lastBall) {
-                            // Purane data / completed innings ke liye last ball se andaza
                             strikerId = lastBall.striker_id || ''
                             nonStrikerId = lastBall.non_striker_id || ''
                             currentBowlerId = lastBall.bowler_id || ''
@@ -1240,7 +1231,6 @@ function Home() {
                             { id: nonStrikerId, isStriker: false }
                           ].filter(b => b.id)
 
-                          // Only the two batters at the crease (striker + non-striker)
                           const currentBatterRows = batters.map(b => {
                             const s = battingStats.find(item => item.playerId === b.id)
                             return {
@@ -1253,7 +1243,6 @@ function Home() {
                             }
                           })
 
-                          // Full scorecard: sorted by runs first, then strike rate
                           const strikeRateOf = row =>
                             row.balls > 0 ? (row.runs / row.balls) * 100 : 0
 
@@ -1482,8 +1471,8 @@ function Home() {
                                 borderRadius: 12, border: '1px solid #dbe3ec'
                               }}>
                                 <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🏏 BATTING</h3>
-                                <div style={{ overflowX: 'auto' }}>
-                                  <table style={{ width: '100%', minWidth: 480, borderCollapse: 'collapse', background: 'white' }}>
+                                <div className="live-stats-table-wrap">
+                                  <table className="live-stats-table" style={{ width: '100%', minWidth: 0, tableLayout: 'fixed', borderCollapse: 'collapse', background: 'white' }}>
                                     <thead>
                                       <tr style={{ background: '#10243a', color: 'white' }}>
                                         <th style={{ ...th, textAlign: 'left' }}>Batter</th>
@@ -1501,7 +1490,7 @@ function Home() {
                                           fontWeight: row.isStriker ? 'bold' : 'normal',
                                           borderBottom: '1px solid #e2e8f0'
                                         }}>
-                                          <td style={{ textAlign: 'left', padding: 10, whiteSpace: 'nowrap' }}>
+                                          <td className="live-stats-name-cell" style={{ textAlign: 'left', padding: 10 }}>
                                             {getPlayerName(row.playerId)}
                                             {row.isStriker && <span style={{ marginLeft: 5, fontSize: 13 }}>🏏</span>}
                                           </td>
@@ -1527,8 +1516,8 @@ function Home() {
                                 borderRadius: 12, border: '1px solid #dbe3ec'
                               }}>
                                 <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🔴 BOWLING</h3>
-                                <div style={{ overflowX: 'auto' }}>
-                                  <table style={{ width: '100%', minWidth: 450, borderCollapse: 'collapse', background: 'white' }}>
+                                <div className="live-stats-table-wrap">
+                                  <table className="live-stats-table" style={{ width: '100%', minWidth: 0, tableLayout: 'fixed', borderCollapse: 'collapse', background: 'white' }}>
                                     <thead>
                                       <tr style={{ background: '#10243a', color: 'white' }}>
                                         <th style={{ ...th, textAlign: 'left' }}>Bowler</th>
@@ -1548,7 +1537,7 @@ function Home() {
                                             fontWeight: isCurrent ? 'bold' : 'normal',
                                             borderBottom: '1px solid #e2e8f0'
                                           }}>
-                                            <td style={{ textAlign: 'left', padding: 10, whiteSpace: 'nowrap' }}>
+                                            <td className="live-stats-name-cell" style={{ textAlign: 'left', padding: 10 }}>
                                               {getPlayerName(row.playerId)}
                                             </td>
                                             <td style={td}>{formatOvers(row.balls)}</td>
@@ -1572,8 +1561,8 @@ function Home() {
                                 borderRadius: 12, border: '1px solid #dbe3ec'
                               }}>
                                 <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>📊 BATTING SCORECARD</h3>
-                                <div style={{ overflowX: 'auto' }}>
-                                  <table style={{ width: '100%', minWidth: 480, borderCollapse: 'collapse', background: 'white' }}>
+                                <div className="live-stats-table-wrap">
+                                  <table className="live-stats-table" style={{ width: '100%', minWidth: 0, tableLayout: 'fixed', borderCollapse: 'collapse', background: 'white' }}>
                                     <thead>
                                       <tr style={{ background: '#10243a', color: 'white' }}>
                                         <th style={{ ...th, textAlign: 'left' }}>Batter</th>
@@ -1593,7 +1582,7 @@ function Home() {
                                             fontWeight: isStriker ? 'bold' : 'normal',
                                             borderBottom: '1px solid #e2e8f0'
                                           }}>
-                                            <td style={{ textAlign: 'left', padding: 10, whiteSpace: 'nowrap' }}>
+                                            <td className="live-stats-name-cell" style={{ textAlign: 'left', padding: 10 }}>
                                               {getPlayerName(row.playerId)}
                                               {isStriker && <span style={{ marginLeft: 5, fontSize: 13 }}>🏏</span>}
                                               {row.out && <span style={{ color: '#dc2626', marginLeft: 5, fontSize: 10 }}>OUT</span>}
@@ -1618,7 +1607,6 @@ function Home() {
                             </>
                           )
                         })()}
-
                       </>
                     ) : (
                       <div className="public-live-score">
@@ -1943,28 +1931,24 @@ function Home() {
                       </marker>
                     </defs>
 
-                    {/* 2nd place team -> Semi Final */}
                     <path
                       className="playoff-arrow-line"
                       d="M215 297 H300 V310 H365"
                       markerEnd="url(#playoffArrowBlue)"
                     />
 
-                    {/* 3rd place team -> Semi Final */}
                     <path
                       className="playoff-arrow-line"
                       d="M215 432 H320 V370 H365"
                       markerEnd="url(#playoffArrowBlue)"
                     />
 
-                    {/* 1st place team directly -> Grand Final */}
                     <path
                       className="playoff-arrow-line playoff-arrow-direct"
                       d="M215 162 H625 V280 H700"
                       markerEnd="url(#playoffArrowGreen)"
                     />
 
-                    {/* Semi Final winner -> Grand Final */}
                     <path
                       className="playoff-arrow-line playoff-arrow-winner"
                       d="M565 340 H640 V330 H700"

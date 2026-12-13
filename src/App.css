@@ -1334,3 +1334,78 @@ tbody tr:nth-child(even) {
     overflow: hidden;
   }
 }
+
+/* PUBLIC LIVE MATCH TABLES - MOBILE WIDTH FIX */
+.live-stats-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.live-stats-table {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.live-stats-table th:first-child,
+.live-stats-table td:first-child {
+  width: 36%;
+}
+
+.live-stats-name-cell {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+/* MOBILE TABLE RESPONSIVENESS */
+@media (max-width: 600px) {
+  .live-stats-table-wrap {
+    overflow-x: hidden;
+  }
+
+  .live-stats-table {
+    width: 100% !important;
+    min-width: 0 !important;
+    table-layout: fixed !important;
+  }
+
+  .live-stats-table th,
+  .live-stats-table td {
+    padding: 8px 3px !important;
+    font-size: 10px !important;
+    line-height: 1.3;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .live-stats-table th:first-child,
+  .live-stats-table td:first-child {
+    width: 36%;
+    text-align: left;
+  }
+
+  .live-stats-table .live-stats-name-cell {
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    word-break: normal;
+    font-size: 10px !important;
+    line-height: 1.35;
+  }
+}
+
+@media (max-width: 360px) {
+  .live-stats-table th,
+  .live-stats-table td {
+    padding: 7px 2px !important;
+    font-size: 9px !important;
+  }
+
+  .live-stats-table .live-stats-name-cell {
+    font-size: 9px !important;
+  }
+}
