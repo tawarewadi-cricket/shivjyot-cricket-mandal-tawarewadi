@@ -1019,23 +1019,26 @@ function Home() {
         }
 
         .public-result {
-          margin-top: 13px;
-          padding: 16px;
-          border-radius: 12px;
-          background: linear-gradient(120deg, #ecfdf5, #d1fae5);
-          border: 1px solid #86efac;
+          margin: 14px 0 2px;
+          padding: 12px 10px;
+          border-radius: 10px;
+          background: rgba(15, 35, 55, 0.42);
+          border: 1px solid rgba(134, 239, 172, 0.55);
           text-align: center;
-          color: #166534;
+          color: #ffffff;
         }
 
         .public-result h3 {
-          margin: 0 0 6px;
-          color: #166534;
+          margin: 0 0 5px;
+          color: #86efac;
+          font-size: 14px;
         }
 
         .public-result p {
           margin: 0;
-          font-weight: 700;
+          color: #ffffff;
+          font-weight: 800;
+          font-size: 16px;
         }
 
         .public-refresh-note {
@@ -1334,6 +1337,13 @@ function Home() {
                                   </div>
                                 </div>
 
+                                {isMatchCompleted && (
+                                  <div className="public-result">
+                                    <h3>🏆 Match Result</h3>
+                                    <p>{matchResultText || 'Match completed'}</p>
+                                  </div>
+                                )}
+
                                 {batters.length > 0 && (
                                   <div style={{ width: '100%', maxWidth: 420, margin: '12px auto 0' }}>
                                     <div style={{
@@ -1612,20 +1622,20 @@ function Home() {
                       <div className="public-live-score">
                         <div className="public-score-number">VS</div>
                         <p style={{ color: '#64748b' }}>
-                          {selectedMatch.status || 'Upcoming'}
+                          {isMatchCompleted ? 'Completed' : (selectedMatch.status || 'Upcoming')}
                         </p>
-                        <span className="public-status upcoming">
-                          UPCOMING MATCH
+                        <span className={`public-status ${isMatchCompleted ? 'completed' : 'upcoming'}`}>
+                          {isMatchCompleted ? 'MATCH COMPLETED' : 'UPCOMING MATCH'}
                         </span>
+                        {isMatchCompleted && (
+                          <div className="public-result">
+                            <h3>🏆 Match Result</h3>
+                            <p>{matchResultText || 'Match completed'}</p>
+                          </div>
+                        )}
                       </div>
                     )}
 
-                    {matchResult && (
-                      <div className="public-result">
-                        <h3>🏆 Match Result</h3>
-                        <p>{matchResultText}</p>
-                      </div>
-                    )}
                   </div>
 
                   <p className="public-refresh-note">

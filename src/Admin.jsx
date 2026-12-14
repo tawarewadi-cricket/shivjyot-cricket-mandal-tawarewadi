@@ -413,6 +413,72 @@ function Admin() {
     loadInnings(selectedMatch)
   }, [adminToken, dataReady, selectedMatch])
 
+  // Selected match controls: restart clears only this match's scoring data; cancel preserves it.
+  const manageSelectedMatch = async (action) => {
+    if (!matchData || !selectedMatch || saving) return
+
+    const actionLabel = action === 'restart' ? 'RESTART' : 'CANCEL'
+    const confirmation = action === 'restart'
+      ? `Restart Match ${matchData.match_number}? All scoring data for this match, including innings, deliveries, result and Super Over records, will be cleared. The fixture will return to Upcoming. Other matches will not be affected.`
+      : `Cancel Match ${matchData.match_number}? Its current scoring records will be preserved and only its status will change to Cancelled. Other matches will not be affected.`
+
+    if (!window.confirm(confirmation)) return
+
+    setSaving(true)
+    setMessage(`${actionLabel} MATCH IN PROGRESS...`)
+
+    const { data, error } = await supabase.rpc('admin_manage_match', {
+      p_token: adminToken,
+      p_match_id: selectedMatch,
+      p_action: action
+    })
+
+    if (error) {
+      setMessage(`Could not ${action} match: ${error.message}`)
+      setSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success') {
+      setMessage(`Could not ${action} match: ${data?.status || 'Unknown error'}`)
+      setSaving(false)
+      return
+    }
+
+    const { data: updatedMatch, error: matchError } = await supabase
+      .from('matches')
+      .select('*')
+      .eq('id', selectedMatch)
+      .single()
+
+    if (matchError) {
+      setMessage(`${actionLabel} completed, but match refresh failed: ${matchError.message}`)
+      setSaving(false)
+      return
+    }
+
+    setMatches(previous => previous.map(item => item.id === selectedMatch ? updatedMatch : item))
+
+    if (action === 'restart') {
+      setCurrentInnings(null)
+      setDeliveries([])
+      setInningsList([])
+      setBattingOrder([])
+      setStriker('')
+      setNonStriker('')
+      setBowler('')
+      setEditingBall(null)
+      setRunOutPicker(false)
+      setTiePending(false)
+      setMatchResult(null)
+      setMessage(`Match ${matchData.match_number} restarted. All scoring data for this match was cleared and status is Upcoming. Points table updated.`)
+    } else {
+      setMessage(`Match ${matchData.match_number} cancelled. Existing scoring data was preserved. Points table updated.`)
+    }
+
+    setSaving(false)
+  }
+
   // SCORE
   const totalRuns = deliveries.reduce(
     (sum, ball) => sum +
@@ -1294,7 +1360,7 @@ function Admin() {
     return (
       <div className="admin-page">
         <header className="header">
-          <h1>🏏 SHIVJYOT CRICKET MANDAL</h1>
+          <h1>🏏 SHIVJYOT CRICKET MANDAL TAWAREWADI</h1>
           <p>ADMIN LOGIN</p>
         </header>
 
@@ -1351,8 +1417,8 @@ function Admin() {
     return (
       <div className="admin-page">
         <header className="header">
-          <h1>🏏 SHIVJYOT CRICKET MANDAL</h1>
-          <p>CRICKET SCORING PANEL</p>
+          <h1>🏏 SHIVJYOT CRICKET MANDAL TAWAREWADI</h1>
+          <p>CRICKET SCORING ADMIN PANEL</p>
         </header>
         <main className="container">
           <section className="teams-section">
@@ -1378,8 +1444,8 @@ function Admin() {
   return (
     <div className="admin-page">
       <header className="header">
-        <h1>🏏 SHIVJYOT CRICKET MANDAL</h1>
-        <p>CRICKET SCORING PANEL</p>
+        <h1>🏏 SHIVJYOT CRICKET MANDAL TAWAREWADI</h1>
+        <p>CRICKET SCORING ADMIN PANEL</p>
         <button className="admin-button" onClick={handleLogout}>LOGOUT</button>
       </header>
 
@@ -1413,6 +1479,26 @@ function Admin() {
 
           {matchData && (
             <>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, margin: '4px 0 14px' }}>
+                <button
+                  type="button"
+                  className="admin-button"
+                  onClick={() => manageSelectedMatch('restart')}
+                  disabled={saving}
+                  style={{ background: '#d97706', flex: '1 1 180px' }}
+                >
+                  {saving ? 'PLEASE WAIT...' : '↻ RESTART MATCH'}
+                </button>
+                <button
+                  type="button"
+                  className="admin-button"
+                  onClick={() => manageSelectedMatch('cancel')}
+                  disabled={saving || String(matchData.status || '').toLowerCase() === 'cancelled'}
+                  style={{ background: '#dc2626', flex: '1 1 180px' }}
+                >
+                  CANCEL MATCH
+                </button>
+              </div>
               {currentInnings ? (
                 <>
                   {/* LIVE SCORE DISPLAY - MATCHES THE PUBLIC LIVE SCORE DESIGN */}
@@ -1855,6 +1941,7 @@ function Admin() {
                       <button className="admin-button" onClick={startInnings} disabled={saving}>
                         {saving ? 'STARTING...' : 'START FIRST INNINGS'}
                       </button>
+
                     </>
                   )}
 
