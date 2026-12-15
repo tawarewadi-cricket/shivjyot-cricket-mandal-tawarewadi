@@ -50,6 +50,9 @@ function Admin() {
     }
   })
 
+  // MANUAL MATCH OVERS
+  const [oversInput, setOversInput] = useState('10')
+
   const [inningsList, setInningsList] = useState([])
   const [currentInnings, setCurrentInnings] = useState(null)
   const [deliveries, setDeliveries] = useState([])
@@ -147,6 +150,7 @@ function Admin() {
     setAdminCode('')
     setPassword('')
     setSelectedMatch('')
+    setOversInput('10')
     setCurrentInnings(null)
     setDeliveries([])
     setInningsList([])
@@ -198,6 +202,16 @@ function Admin() {
   }, [adminToken])
 
   const matchData = matches.find(m => m.id === selectedMatch)
+
+  // Selected match ke saved overs ko input me show karo
+  useEffect(() => {
+    if (matchData) {
+      setOversInput(String(matchData.total_overs || 10))
+    } else {
+      setOversInput('10')
+    }
+  }, [selectedMatch, matches])
+
   const teamName = id => teams.find(t => t.id === id)?.name || 'Select Team'
   const teamPlayers = teamId => players.filter(p => p.team_id === teamId)
   const battingPlayers = teamPlayers(battingTeam)
@@ -805,6 +819,20 @@ function Admin() {
       return
     }
 
+    // First innings ke liye manual overs validate karo
+    let selectedOvers = Number(oversInput)
+
+    if (number === 1) {
+      if (
+        !String(oversInput).trim() ||
+        !Number.isInteger(selectedOvers) ||
+        selectedOvers <= 0
+      ) {
+        setMessage('Please enter a valid positive whole number for Overs.')
+        return
+      }
+    }
+
     let selectedBattingTeam = battingTeam
     let selectedBowlingTeam = bowlingTeam
 
@@ -844,7 +872,47 @@ function Admin() {
     }
 
     setSaving(true)
-    setMessage('Starting innings...')
+    setMessage(number === 1 ? 'Saving match overs...' : 'Starting innings...')
+
+    // First innings se pehle entered overs database me save karo
+    if (number === 1) {
+      const { data: oversData, error: oversError } = await supabase.rpc(
+        'admin_set_match_overs',
+        {
+          p_token: adminToken,
+          p_match_id: selectedMatch,
+          p_total_overs: selectedOvers
+        }
+      )
+
+      if (oversError) {
+        setMessage(`Could not save match overs: ${oversError.message}`)
+        setSaving(false)
+        return
+      }
+
+      if (oversData?.status !== 'success') {
+        setMessage(
+          oversData?.status === 'innings_already_started'
+            ? 'Innings has already started. Overs cannot be changed.'
+            : oversData?.status || 'Could not save match overs.'
+        )
+
+        if (oversData?.status === 'unauthorized') handleLogout()
+
+        setSaving(false)
+        return
+      }
+
+      // Local match data bhi update karo
+      setMatches(previous => previous.map(item =>
+        item.id === selectedMatch
+          ? { ...item, total_overs: selectedOvers }
+          : item
+      ))
+
+      setMessage('Overs saved. Starting first innings...')
+    }
 
     const { data, error } = await supabase.rpc('admin_start_innings', {
       p_token: adminToken,
@@ -893,7 +961,7 @@ function Admin() {
         targetMessage ||
         (number === 2
           ? `Second innings started! ${teamName(selectedBattingTeam)} need ${newInnings.target_runs} runs to win.`
-          : 'First innings started!')
+          : `First innings started! Match is set for ${selectedOvers} overs.`)
       )
     }
 
@@ -1924,6 +1992,27 @@ function Admin() {
                   {inningsList.length === 0 && (
                     <>
                       <h3>Start First Innings</h3>
+
+                      {/* MANUAL OVERS INPUT */}
+                      <label>Match Overs</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        inputMode="numeric"
+                        value={oversInput}
+                        onChange={e => setOversInput(e.target.value)}
+                        placeholder="Enter overs (e.g. 10, 20)"
+                        disabled={saving}
+                        style={{
+                          height: 42,
+                          padding: '8px 12px',
+                          fontSize: 16,
+                          borderRadius: 8,
+                          marginBottom: 12
+                        }}
+                      />
+
                       <label>Batting Team</label>
                       <select value={battingTeam} onChange={e => setBattingTeam(e.target.value)}>
                         <option value="">Select Batting Team</option>
@@ -1941,7 +2030,6 @@ function Admin() {
                       <button className="admin-button" onClick={startInnings} disabled={saving}>
                         {saving ? 'STARTING...' : 'START FIRST INNINGS'}
                       </button>
-
                     </>
                   )}
 
@@ -1956,6 +2044,7 @@ function Admin() {
                         <p>Second Innings Batting: <strong>{teamName(firstInnings?.bowling_team_id)}</strong></p>
                         <p>Second Innings Bowling: <strong>{teamName(firstInnings?.batting_team_id)}</strong></p>
                         <p style={{ marginBottom: 0 }}>Teams are automatically reversed for the second innings.</p>
+                        <p style={{ marginBottom: 0, marginTop: 8 }}>Match Overs: <strong>{matchData.total_overs}</strong></p>
                       </div>
                       <button className="admin-button" onClick={startInnings} disabled={saving || firstInnings?.status !== 'Completed'}>
                         {saving ? 'STARTING...' : 'START SECOND INNINGS'}
