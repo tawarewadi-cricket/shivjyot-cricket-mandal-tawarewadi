@@ -1,4 +1,3 @@
-
 import './App.css'
 import { useState, useEffect } from 'react'
 import {
@@ -66,6 +65,7 @@ function Home() {
   const [battingOrders, setBattingOrders] = useState([])
   const [matchResults, setMatchResults] = useState([])
   const [pointsData, setPointsData] = useState([])
+  const [playerAwards, setPlayerAwards] = useState([])
 
   const [loadingLive, setLoadingLive] = useState(true)
   const [liveError, setLiveError] = useState('')
@@ -82,7 +82,8 @@ function Home() {
     { name: 'Live Score', path: basePath },
     { name: 'Schedule', path: `${basePath}/schedule` },
     { name: 'Teams', path: `${basePath}/teams` },
-    { name: 'Points Table', path: `${basePath}/points-table` }
+    { name: 'Points Table', path: `${basePath}/points-table` },
+    { name: 'Player Stats', path: `${basePath}/player-stats` }
   ]
 
   const activeTab =
@@ -108,7 +109,8 @@ function Home() {
         deliveryResponse,
         orderResponse,
         resultResponse,
-        pointsResponse
+        pointsResponse,
+        awardsResponse
       ] = await Promise.all([
         supabase.from('teams').select('*'),
         supabase.from('players').select('*').order('batting_order'),
@@ -117,7 +119,8 @@ function Home() {
         supabase.from('deliveries').select('*').order('created_at'),
         supabase.from('innings_batting_order').select('*').order('batting_position'),
         supabase.from('match_results').select('*'),
-        supabase.from('points_table').select('*')
+        supabase.from('points_table').select('*'),
+        supabase.from('player_awards').select('*')
       ])
 
       if (!isMounted) return
@@ -189,6 +192,8 @@ function Home() {
       } else {
         setMatchResults(resultResponse.data || [])
       }
+
+      if (!awardsResponse.error) setPlayerAwards(awardsResponse.data || [])
 
       if (pointsResponse.error) {
         console.error('Points table loading error:', pointsResponse.error)
@@ -385,6 +390,44 @@ function Home() {
     ['completed', 'complete', 'finished'].includes(
       (selectedMatch?.status || '').toLowerCase()
     )
+
+  // Sirf un matches ke awards dikhao jinka result/completed status abhi bhi maujood hai.
+  // Admin reset ke baad purane awards (player_awards table me bache hue) hide ho jayenge.
+  const completedMatchIds = new Set(
+    matches
+      .filter(match =>
+        matchResults.some(result => result.match_id === match.id) ||
+        ['completed', 'complete', 'finished'].includes((match.status || '').toLowerCase())
+      )
+      .map(match => match.id)
+  )
+  const matchAwards = playerAwards.filter(a =>
+    a.award_type === 'Man of the Match' && completedMatchIds.has(a.match_id)
+  )
+  const manOfTheMatchAward = selectedMatch
+    ? matchAwards.find(a => a.match_id === selectedMatch.id)
+    : null
+  const manOfTheSeriesAward = completedMatchIds.size > 0
+    ? playerAwards.find(a => a.award_type === 'Man of the Series')
+    : null
+  const overallPlayerStats = players.map(player => {
+    const playerDeliveries = deliveries.filter(d =>
+      d.striker_id === player.id || d.bowler_id === player.id || d.dismissed_player_id === player.id
+    )
+    const runs = deliveries.filter(d => d.striker_id === player.id)
+      .reduce((sum, d) => sum + Number(d.runs_scored || 0), 0)
+    const wickets = deliveries.filter(d => d.bowler_id === player.id && d.is_wicket &&
+      !['run out', 'retired out'].includes(String(d.wicket_type || '').toLowerCase())).length
+    const matchIds = new Set(playerDeliveries.map(d => innings.find(i => i.id === d.innings_id)?.match_id).filter(Boolean))
+    const ballsFaced = deliveries.filter(d => d.striker_id === player.id && String(d.extra_type || '').toLowerCase() !== 'wide').length
+    const legalBalls = deliveries.filter(d => d.bowler_id === player.id && d.is_legal_ball).length
+    const conceded = deliveries.filter(d => d.bowler_id === player.id).reduce((sum, d) =>
+      sum + Number(d.runs_scored || 0) + (['bye', 'leg bye'].includes(String(d.extra_type || '').toLowerCase()) ? 0 : Number(d.extra_runs || 0)), 0)
+    return { ...player, matchesPlayed: matchIds.size, runs, wickets, ballsFaced,
+      strikeRate: ballsFaced ? (runs * 100 / ballsFaced).toFixed(2) : '0.00',
+      oversBowled: `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`,
+      economy: legalBalls ? (conceded * 6 / legalBalls).toFixed(2) : '0.00' }
+  }).sort((x, y) => y.runs - x.runs || y.wickets - x.wickets)
 
   const isLive = Boolean(selectedInnings) && !isMatchCompleted
   const nextMatch = initialMatches[0]
@@ -1107,6 +1150,7 @@ function Home() {
             {tab.name === 'Schedule' && '📅 '}
             {tab.name === 'Teams' && '👥 '}
             {tab.name === 'Points Table' && '🏆 '}
+            {tab.name === 'Player Stats' && '📊 '}
             {tab.name}
           </button>
         ))}
@@ -1674,6 +1718,54 @@ function Home() {
           </>
         )}
 
+        {activeTab === 'Live Score' && (
+          <section className="public-section-card">
+            <h3>🏅 Tournament Awards</h3>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              <div style={{ padding: 14, borderRadius: 10, background: '#eff6ff' }}>
+                <strong>Man of the Match</strong>
+                <p style={{ margin: '7px 0 0' }}>{manOfTheMatchAward ? getPlayerName(manOfTheMatchAward.player_id) : 'Not selected yet'}</p>
+                {selectedMatch && <small>Match {selectedMatch.match_number}</small>}
+              </div>
+              <div style={{ padding: 14, borderRadius: 10, background: '#fffbeb' }}>
+                <strong>Man of the Series</strong>
+                <p style={{ margin: '7px 0 0' }}>{manOfTheSeriesAward ? getPlayerName(manOfTheSeriesAward.player_id) : 'Not selected yet'}</p>
+              </div>
+            </div>
+            <h3 style={{ marginTop: 18 }}>All Match Awards</h3>
+            {matchAwards.length ? (
+              <div className="public-table-wrap">
+                <table className="public-table">
+                  <thead><tr><th>Match</th><th>Man of the Match</th></tr></thead>
+                  <tbody>{matchAwards
+                    .map(award => {
+                      const awardedMatch = matches.find(m => m.id === award.match_id)
+                      return <tr key={award.id}>
+                        <td>Match {awardedMatch?.match_number ?? '-'}</td>
+                        <td className="public-player-name">{getPlayerName(award.player_id)}</td>
+                      </tr>
+                    })}</tbody>
+                </table>
+              </div>
+            ) : <p>No Man of the Match awards selected yet.</p>}
+          </section>
+        )}
+
+        {activeTab === 'Player Stats' && (
+          <section className="public-section-card">
+            <h2>📊 Overall Player Statistics</h2>
+            <p>Complete tournament performance — batting and bowling.</p>
+            <div className="public-table-wrap">
+              <table className="public-table" style={{ minWidth: 680 }}>
+                <thead><tr><th>Player</th><th>Mat</th><th>Runs</th><th>Wkts</th><th>Balls</th><th>SR</th><th>Overs</th><th>Econ</th></tr></thead>
+                <tbody>{overallPlayerStats.map(p => <tr key={p.id}>
+                  <td className="public-player-name">{p.name}</td><td>{p.matchesPlayed}</td><td>{p.runs}</td><td>{p.wickets}</td><td>{p.ballsFaced}</td><td>{p.strikeRate}</td><td>{p.oversBowled}</td><td>{p.economy}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
         {activeTab === 'Schedule' && (
           <section className="next-match">
             <h2>📅 Tournament Schedule</h2>
@@ -1756,7 +1848,9 @@ function Home() {
           <section className="teams-section">
             <h2>🏏 Tournament Teams</h2>
 
-            {loadingTeams && <p className="teams-message">Loading teams...</p>}
+            {loadingTeams && (
+              <p className="teams-message">Loading teams...</p>
+            )}
 
             {teamError && (
               <p className="teams-error">Error loading teams: {teamError}</p>
@@ -2055,6 +2149,7 @@ function App() {
         <Route path={`${basePath}/schedule`} element={<Home />} />
         <Route path={`${basePath}/teams`} element={<Home />} />
         <Route path={`${basePath}/points-table`} element={<Home />} />
+        <Route path={`${basePath}/player-stats`} element={<Home />} />
 
         <Route
           path={`${basePath}/admin`}

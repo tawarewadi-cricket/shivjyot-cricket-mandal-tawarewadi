@@ -78,6 +78,15 @@ function Admin() {
   const [tiePending, setTiePending] = useState(false)
   const [resultSaving, setResultSaving] = useState(false)
   const [matchResult, setMatchResult] = useState(null)
+  const [allTournamentInnings, setAllTournamentInnings] = useState([])
+  const [allTournamentDeliveries, setAllTournamentDeliveries] = useState([])
+  const [playerAwards, setPlayerAwards] = useState([])
+  const [awardPlayerId, setAwardPlayerId] = useState('')
+  const [seriesPlayerId, setSeriesPlayerId] = useState('')
+  const [awardMessage, setAwardMessage] = useState('')
+
+  // OVERALL PLAYER STATISTICS sorting (default: sabse zyada runs wale upar)
+  const [statsSort, setStatsSort] = useState({ key: 'runs', dir: 'desc' })
 
   useEffect(() => {
     if (lockSeconds <= 0) return
@@ -175,12 +184,15 @@ function Admin() {
       setDataReady(false)
       setMessage('Loading tournament data...')
 
-      const [m, t, p] = await Promise.all([
+      const [m, t, p, allI, allD, awards] = await Promise.all([
         supabase.from('matches').select('*').order('match_number'),
         supabase.from('teams').select('id, name'),
         supabase.from('players')
           .select('id, team_id, name, jersey_number, batting_order')
-          .order('batting_order')
+          .order('batting_order'),
+        supabase.from('innings').select('*'),
+        supabase.from('deliveries').select('*'),
+        supabase.from('player_awards').select('*')
       ])
 
       if (!active) return
@@ -193,6 +205,9 @@ function Admin() {
       setMatches(m.data || [])
       setTeams(t.data || [])
       setPlayers(p.data || [])
+      setAllTournamentInnings(allI.data || [])
+      setAllTournamentDeliveries(allD.data || [])
+      setPlayerAwards(awards.data || [])
       setDataReady(true)
       setMessage('')
     }
@@ -474,6 +489,18 @@ function Admin() {
     setMatches(previous => previous.map(item => item.id === selectedMatch ? updatedMatch : item))
 
     if (action === 'restart') {
+      // Restart ke baad tournament-wide data dobara load karo, taaki
+      // Overall Player Statistics aur awards purana data na dikhayein.
+      const [freshInnings, freshDeliveries, freshAwards] = await Promise.all([
+        supabase.from('innings').select('*'),
+        supabase.from('deliveries').select('*'),
+        supabase.from('player_awards').select('*')
+      ])
+
+      if (!freshInnings.error) setAllTournamentInnings(freshInnings.data || [])
+      if (!freshDeliveries.error) setAllTournamentDeliveries(freshDeliveries.data || [])
+      if (!freshAwards.error) setPlayerAwards(freshAwards.data || [])
+
       setCurrentInnings(null)
       setDeliveries([])
       setInningsList([])
@@ -532,36 +559,53 @@ function Admin() {
     (sum, ball) => sum + Number(ball.extra_runs || 0), 0
   )
 
-  // IPL STYLE BATTING STATISTICS
-  const battingStats = battingPlayers.map(player => {
-    const playerBalls = deliveries.filter(ball => ball.striker_id === player.id)
-    const runs = playerBalls.reduce(
-      (sum, ball) => sum + Number(ball.runs_scored || 0), 0
-    )
-    const ballsFaced = playerBalls.filter(
-      ball => ball.extra_type !== 'Wide'
-    ).length
-    const fours = playerBalls.filter(
-      ball => Number(ball.runs_scored || 0) === 4
-    ).length
-    const sixes = playerBalls.filter(
-      ball => Number(ball.runs_scored || 0) === 6
-    ).length
-    const isOut = dismissedPlayerIds.includes(player.id)
-    const strikeRate = ballsFaced > 0
-      ? ((runs / ballsFaced) * 100).toFixed(2)
-      : '0.00'
+  // IPL STYLE BATTING STATISTICS - only players who have faced a ball or are out
+  const battingStats = (() => {
+    const stats = {}
 
-    return {
-      ...player, runs, ballsFaced, fours, sixes, strikeRate, isOut,
-      isStriker: player.id === striker
-    }
-  }).sort((a, b) => {
-    if (b.runs !== a.runs) return b.runs - a.runs
-    const difference = Number(b.strikeRate) - Number(a.strikeRate)
-    if (difference !== 0) return difference
-    return (a.batting_order || 999) - (b.batting_order || 999)
-  })
+    deliveries.forEach(ball => {
+      const playerId = ball.striker_id
+      if (playerId) {
+        if (!stats[playerId]) {
+          stats[playerId] = {
+            id: playerId, runs: 0, ballsFaced: 0, fours: 0, sixes: 0,
+            isOut: false, strikeRate: '0.00', isStriker: playerId === striker
+          }
+        }
+
+        const row = stats[playerId]
+        row.runs += Number(ball.runs_scored || 0)
+        if (String(ball.extra_type || '').toLowerCase() !== 'wide') row.ballsFaced += 1
+        if (Number(ball.runs_scored || 0) === 4) row.fours += 1
+        if (Number(ball.runs_scored || 0) === 6) row.sixes += 1
+      }
+
+      if (ball.is_wicket) {
+        const outId = ball.dismissed_player_id || playerId
+        if (outId) {
+          if (!stats[outId]) {
+            stats[outId] = {
+              id: outId, runs: 0, ballsFaced: 0, fours: 0, sixes: 0,
+              isOut: false, strikeRate: '0.00', isStriker: outId === striker
+            }
+          }
+          stats[outId].isOut = true
+        }
+      }
+    })
+
+    return Object.values(stats).map(row => ({
+      ...row,
+      name: battingPlayers.find(player => player.id === row.id)?.name || 'Unknown Player',
+      strikeRate: row.ballsFaced > 0
+        ? ((row.runs / row.ballsFaced) * 100).toFixed(2)
+        : '0.00',
+      isStriker: row.id === striker && !row.isOut
+    })).sort((a, b) => {
+      if (b.runs !== a.runs) return b.runs - a.runs
+      return Number(b.strikeRate) - Number(a.strikeRate)
+    })
+  })()
 
   // IPL STYLE BOWLING STATISTICS
   const bowlingStats = bowlingPlayers.map(player => {
@@ -728,6 +772,26 @@ function Admin() {
       .from('matches').select('*').order('match_number')
 
     if (updatedMatches) setMatches(updatedMatches)
+
+    // Refresh tournament-wide innings and deliveries after the match is finalized.
+    // These datasets were initially loaded at Admin login and otherwise stayed stale
+    // while scoring continued in the same session, causing MOTM stats to show zero.
+    if (finalMatch) {
+      const [freshInnings, freshDeliveries] = await Promise.all([
+        supabase.from('innings').select('*'),
+        supabase.from('deliveries').select('*')
+      ])
+
+      if (freshInnings.error || freshDeliveries.error) {
+        setMessage(
+          `Match result saved, but player performance refresh failed: ${freshInnings.error?.message || freshDeliveries.error?.message}`
+        )
+      } else {
+        setAllTournamentInnings(freshInnings.data || [])
+        setAllTournamentDeliveries(freshDeliveries.data || [])
+      }
+    }
+
     await loadMatchResult(selectedMatch)
     setTiePending(!finalMatch && decision === 'Super Over')
     setResultSaving(false)
@@ -1423,6 +1487,148 @@ function Admin() {
     return () => clearTimeout(timer)
   }, [adminToken, currentInnings?.id, currentInnings?.status, striker, nonStriker, bowler])
 
+  useEffect(() => {
+    const existingMatchAward = playerAwards.find(
+      award => award.award_type === 'Man of the Match' && award.match_id === selectedMatch
+    )
+    setAwardPlayerId(existingMatchAward?.player_id || '')
+  }, [selectedMatch, playerAwards])
+
+  useEffect(() => {
+    const existingSeriesAward = playerAwards.find(
+      award => award.award_type === 'Man of the Series'
+    )
+    setSeriesPlayerId(existingSeriesAward?.player_id || '')
+  }, [playerAwards])
+
+  const savePlayerAward = async (awardType, playerId, matchId = null) => {
+    if (!playerId || saving) return
+    setSaving(true)
+    setAwardMessage('Saving award...')
+    const { data, error } = await supabase.rpc('admin_save_player_award', {
+      p_token: adminToken,
+      p_award_type: awardType,
+      p_player_id: playerId,
+      p_match_id: matchId
+    })
+    if (error) {
+      setAwardMessage(error.message)
+      setSaving(false)
+      return
+    }
+    if (data?.status !== 'success') {
+      setAwardMessage(`Could not save award: ${data?.status || 'Unknown error'}`)
+      setSaving(false)
+      return
+    }
+    const { data: awards, error: awardsError } = await supabase
+      .from('player_awards').select('*')
+    if (!awardsError) setPlayerAwards(awards || [])
+    setAwardMessage(`${awardType} saved successfully.`)
+    setSaving(false)
+  }
+
+  const nonCancelledMatches = matches.filter(m =>
+    String(m.status || '').toLowerCase() !== 'cancelled'
+  )
+  const completedForSeries = nonCancelledMatches.filter(m =>
+    ['completed', 'complete', 'finished', 'abandoned'].includes(String(m.status || '').toLowerCase()) ||
+    playerAwards.some(a => a.award_type === 'Man of the Match' && a.match_id === m.id) &&
+    inningsList.some(i => i.match_id === m.id && i.status === 'Completed')
+  )
+  const isTournamentComplete = nonCancelledMatches.length > 0 &&
+    completedForSeries.length === nonCancelledMatches.length
+
+  const overallPlayerStats = players.map(player => {
+    const playerDeliveries = allTournamentDeliveries.filter(d =>
+      d.striker_id === player.id || d.bowler_id === player.id || d.dismissed_player_id === player.id
+    )
+    const runs = allTournamentDeliveries.filter(d => d.striker_id === player.id)
+      .reduce((sum, d) => sum + Number(d.runs_scored || 0), 0)
+    const wickets = allTournamentDeliveries.filter(d =>
+      d.bowler_id === player.id && d.is_wicket &&
+      !['Run Out', 'Retired Out'].includes(d.wicket_type)
+    ).length
+    const matchIds = new Set(playerDeliveries.map(d => {
+      const inning = allTournamentInnings.find(i => i.id === d.innings_id)
+      return inning?.match_id
+    }).filter(Boolean))
+    const ballsFaced = allTournamentDeliveries.filter(d => d.striker_id === player.id && d.extra_type !== 'Wide').length
+    const legalBallsBowled = allTournamentDeliveries.filter(d => d.bowler_id === player.id && d.is_legal_ball).length
+    const conceded = allTournamentDeliveries.filter(d => d.bowler_id === player.id)
+      .reduce((sum, d) => sum + Number(d.runs_scored || 0) + (['Bye', 'Leg Bye'].includes(d.extra_type) ? 0 : Number(d.extra_runs || 0)), 0)
+    return {
+      ...player,
+      matchesPlayed: matchIds.size,
+      runs,
+      wickets,
+      ballsFaced,
+      ballsBowled: legalBallsBowled,
+      strikeRate: ballsFaced ? (runs * 100 / ballsFaced).toFixed(2) : '0.00',
+      oversBowled: `${Math.floor(legalBallsBowled / 6)}.${legalBallsBowled % 6}`,
+      economy: legalBallsBowled ? (conceded * 6 / legalBallsBowled).toFixed(2) : '0.00'
+    }
+  })
+
+  // SORTABLE OVERALL PLAYER STATISTICS
+  const statsColumns = [
+    { key: 'name', label: 'Player', align: 'left' },
+    { key: 'matchesPlayed', label: 'Mat' },
+    { key: 'runs', label: 'Runs' },
+    { key: 'wickets', label: 'Wkts' },
+    { key: 'ballsFaced', label: 'Balls' },
+    { key: 'strikeRate', label: 'SR' },
+    { key: 'oversBowled', label: 'Overs' },
+    { key: 'economy', label: 'Econ' }
+  ]
+
+  // Jin players ne batting / bowling ki hi nahi (SR / Econ 0.00), unhe null maano
+  // taaki wo sort me hamesha sabse neeche rahein.
+  const getStatSortValue = (player, key) => {
+    switch (key) {
+      case 'name': return player.name.toLowerCase()
+      case 'strikeRate': return player.ballsFaced > 0 ? Number(player.strikeRate) : null
+      case 'economy': return player.ballsBowled > 0 ? Number(player.economy) : null
+      case 'oversBowled': return player.ballsBowled
+      default: return Number(player[key] || 0)
+    }
+  }
+
+  const handleStatsSort = key => {
+    setStatsSort(previous => {
+      if (previous.key === key) {
+        return { key, dir: previous.dir === 'desc' ? 'asc' : 'desc' }
+      }
+      // Econ aur Name me kam / A-Z behtar hota hai, baaki sab me zyada behtar
+      return { key, dir: key === 'economy' || key === 'name' ? 'asc' : 'desc' }
+    })
+  }
+
+  const sortedPlayerStats = [...overallPlayerStats].sort((a, b) => {
+    const valueA = getStatSortValue(a, statsSort.key)
+    const valueB = getStatSortValue(b, statsSort.key)
+
+    if (valueA === null && valueB !== null) return 1
+    if (valueB === null && valueA !== null) return -1
+
+    if (valueA !== valueB && valueA !== null) {
+      const comparison = typeof valueA === 'string'
+        ? valueA.localeCompare(valueB)
+        : valueA - valueB
+      return statsSort.dir === 'asc' ? comparison : -comparison
+    }
+
+    return b.runs - a.runs || b.wickets - a.wickets || a.name.localeCompare(b.name)
+  })
+
+  const getStatMedal = (player, index) => {
+    if (index > 2 || statsSort.key === 'name') return ''
+    const value = getStatSortValue(player, statsSort.key)
+    if (value === null) return ''
+    if (statsSort.key !== 'economy' && value <= 0) return ''
+    return ['🥇', '🥈', '🥉'][index]
+  }
+
   // LOGIN SCREEN
   if (!adminToken) {
     return (
@@ -1508,13 +1714,81 @@ function Admin() {
   const matchCompleted = matchData?.status === 'Completed' ||
     (matchResult && !matchResult.is_tied && matchResult.winner_team_id)
 
+  // Man of the Match candidates: winner team first, then performance points.
+  // One wicket is weighted as 20 points so a major bowling performance
+  // is not pushed below a low-scoring batter.
+  const selectedMatchInningsIds = new Set(
+    allTournamentInnings
+      .filter(inning => inning.match_id === selectedMatch)
+      .map(inning => inning.id)
+  )
+  const manOfMatchCandidates = players
+    .filter(player => [matchData?.team1_id, matchData?.team2_id].includes(player.team_id))
+    .map(player => {
+      const playerMatchBalls = allTournamentDeliveries.filter(delivery =>
+        selectedMatchInningsIds.has(delivery.innings_id)
+      )
+      const runs = playerMatchBalls
+        .filter(delivery => delivery.striker_id === player.id)
+        .reduce((total, delivery) => total + Number(delivery.runs_scored || 0), 0)
+      const balls = playerMatchBalls.filter(delivery =>
+        delivery.striker_id === player.id && delivery.extra_type !== 'Wide'
+      ).length
+      const wickets = playerMatchBalls.filter(delivery =>
+        delivery.bowler_id === player.id && delivery.is_wicket &&
+        !['Run Out', 'Retired Out'].includes(String(delivery.wicket_type || ''))
+      ).length
+      const boundaryBonus = playerMatchBalls
+        .filter(delivery => delivery.striker_id === player.id)
+        .reduce((bonus, delivery) => {
+          const batterRuns = Number(delivery.runs_scored || 0)
+          if (batterRuns === 4) return bonus + 1
+          if (batterRuns === 6) return bonus + 2
+          return bonus
+        }, 0)
+      return {
+        ...player,
+        matchRuns: runs,
+        matchBalls: balls,
+        matchWickets: wickets,
+        awardPoints: runs + boundaryBonus + wickets * 20
+      }
+    })
+    .sort((a, b) => {
+      const winnerId = matchResult?.winner_team_id
+      const aWinner = winnerId && a.team_id === winnerId ? 1 : 0
+      const bWinner = winnerId && b.team_id === winnerId ? 1 : 0
+      return bWinner - aWinner || b.awardPoints - a.awardPoints ||
+        b.matchRuns - a.matchRuns || b.matchWickets - a.matchWickets
+    })
+
   // DASHBOARD
   return (
     <div className="admin-page">
       <header className="header">
         <h1>🏏 SHIVJYOT CRICKET MANDAL TAWAREWADI</h1>
         <p>CRICKET SCORING ADMIN PANEL</p>
-        <button className="admin-button" onClick={handleLogout}>LOGOUT</button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 10 }}>
+          {[
+            ['🏏 Live Score', '/shivjyot-cricket-mandal-tawarewadi'],
+            ['📅 Schedule', '/shivjyot-cricket-mandal-tawarewadi/schedule'],
+            ['👥 Teams', '/shivjyot-cricket-mandal-tawarewadi/teams'],
+            ['🏆 Points Table', '/shivjyot-cricket-mandal-tawarewadi/points-table'],
+            ['📊 Player Stats', '/shivjyot-cricket-mandal-tawarewadi/player-stats']
+          ].map(([label, path]) => (
+            <a
+              key={path}
+              href={path}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="admin-button"
+              style={{ padding: '8px 12px', display: 'inline-block', textDecoration: 'none' }}
+            >
+              {label}
+            </a>
+          ))}
+          <button className="admin-button" onClick={handleLogout}>LOGOUT</button>
+        </div>
       </header>
 
       <main className="container">
@@ -1737,6 +2011,58 @@ function Admin() {
                     </div>
                   </div>
 
+                  {/* CURRENT BATTERS - same layout as public App.jsx */}
+                  <div style={{
+                    margin: '0 0 20px', padding: 15, background: '#ffffff',
+                    borderRadius: 12, border: '1px solid #dbe3ec'
+                  }}>
+                    <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🏏 BATTING</h3>
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', minWidth: 0, tableLayout: 'fixed', borderCollapse: 'collapse', background: 'white' }}>
+                        <thead>
+                          <tr style={{ background: '#10243a', color: 'white' }}>
+                            <th style={{ textAlign: 'left', padding: 10 }}>Batter</th>
+                            <th style={{ padding: 10 }}>R</th>
+                            <th style={{ padding: 10 }}>B</th>
+                            <th style={{ padding: 10 }}>4s</th>
+                            <th style={{ padding: 10 }}>6s</th>
+                            <th style={{ padding: 10 }}>SR</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[
+                            { player: strikerPlayer, isStriker: true },
+                            { player: nonStrikerPlayer, isStriker: false }
+                          ].filter(row => row.player && !dismissedPlayerIds.includes(row.player.id)).map(row => {
+                            const stats = battingStats.find(item => item.id === row.player.id)
+                            const runs = stats?.runs || 0
+                            const balls = stats?.ballsFaced || 0
+                            return (
+                              <tr key={row.player.id} style={{
+                                background: row.isStriker ? '#dcfce7' : 'white',
+                                fontWeight: row.isStriker ? 'bold' : 'normal',
+                                borderBottom: '1px solid #e2e8f0'
+                              }}>
+                                <td style={{ textAlign: 'left', padding: 10, overflowWrap: 'anywhere' }}>
+                                  {row.player.name}
+                                  {row.isStriker && <span style={{ marginLeft: 5, fontSize: 13 }}>🏏</span>}
+                                </td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{runs}</td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{balls}</td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{stats?.fours || 0}</td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{stats?.sixes || 0}</td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{balls > 0 ? ((runs / balls) * 100).toFixed(2) : '0.00'}</td>
+                              </tr>
+                            )
+                          })}
+                          {!strikerPlayer && !nonStrikerPlayer && (
+                            <tr><td colSpan="6" style={{ padding: 15, textAlign: 'center' }}>Batting will appear after selecting striker and non-striker.</td></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
                   {/* PLAYER SELECTIONS */}
                   <div className="player-selection-grid">
                     <div className="player-selection-field">
@@ -1894,10 +2220,10 @@ function Admin() {
                     marginTop: 24, padding: 15, background: '#ffffff',
                     borderRadius: 12, border: '1px solid #dbe3ec'
                   }}>
-                    <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🏏 BATTING</h3>
+                    <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>📊 BATTING SCORECARD</h3>
                     <div style={{ overflowX: 'auto' }}>
                       <table style={{
-                        width: '100%', minWidth: 480,
+                        width: '100%', minWidth: 0, tableLayout: 'fixed',
                         borderCollapse: 'collapse', background: 'white'
                       }}>
                         <thead>
@@ -2091,6 +2417,52 @@ function Admin() {
                       <p>Points table has been updated.</p>
                     </div>
                   )}
+                  {matchCompleted && (
+                    <div style={{ padding: 16, marginTop: 14, borderRadius: 10, background: '#eff6ff', border: '1px solid #bfdbfe' }}>
+                      <h3>🏅 Man of the Match</h3>
+                      <p style={{ margin: '6px 0 10px' }}>
+                        Winner team players are listed first. Ranking points = Runs + 4s bonus (1 each) + 6s bonus (2 each) + (Wickets × 20).
+                      </p>
+                      <div style={{ overflowX: 'auto', background: '#fff', borderRadius: 8 }}>
+                        <table style={{ width: '100%', minWidth: 360, borderCollapse: 'collapse' }}>
+                          <thead>
+                            <tr style={{ background: '#10243a', color: '#fff', textAlign: 'left' }}>
+                              <th style={{ padding: 9 }}>Player name</th>
+                              <th style={{ padding: 9, textAlign: 'center' }}>Runs (Balls)</th>
+                              <th style={{ padding: 9, textAlign: 'center' }}>Wickets</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {manOfMatchCandidates.map(player => (
+                              <tr
+                                key={player.id}
+                                onClick={() => setAwardPlayerId(player.id)}
+                                style={{
+                                  cursor: 'pointer',
+                                  background: awardPlayerId === player.id ? '#dbeafe' : '#fff',
+                                  borderBottom: '1px solid #e2e8f0',
+                                  fontWeight: awardPlayerId === player.id ? 700 : 400
+                                }}
+                              >
+                                <td style={{ padding: 9 }}>
+                                  {awardPlayerId === player.id ? '✓ ' : ''}{player.name}
+                                  <div style={{ fontSize: 12, color: '#64748b' }}>{teamName(player.team_id)}</div>
+                                </td>
+                                <td style={{ padding: 9, textAlign: 'center' }}>{player.matchRuns} ({player.matchBalls})</td>
+                                <td style={{ padding: 9, textAlign: 'center' }}>{player.matchWickets}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <button type="button" className="admin-button" disabled={saving || !awardPlayerId} onClick={() => savePlayerAward('Man of the Match', awardPlayerId, selectedMatch)}>
+                        {saving ? 'SAVING...' : (playerAwards.some(x => x.award_type === 'Man of the Match' && x.match_id === selectedMatch) ? 'UPDATE MAN OF THE MATCH' : 'SAVE MAN OF THE MATCH')}
+                      </button>
+                      {playerAwards.find(x => x.award_type === 'Man of the Match' && x.match_id === selectedMatch) && (
+                        <p style={{ marginTop: 8 }}>Saved: <strong>{players.find(p => p.id === playerAwards.find(x => x.award_type === 'Man of the Match' && x.match_id === selectedMatch)?.player_id)?.name || 'Player'}</strong></p>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
             </>
@@ -2228,6 +2600,102 @@ function Admin() {
             )}
           </section>
         )}
+        <section className="teams-section" style={{ marginTop: 20 }}>
+          <h2>🏆 MAN OF THE SERIES</h2>
+          {isTournamentComplete ? (
+            <>
+              <p>All non-cancelled tournament matches are completed.</p>
+              <label>Select Player</label>
+              <select value={seriesPlayerId} onChange={e => setSeriesPlayerId(e.target.value)}>
+                <option value="">Select Man of the Series</option>
+                {players.map(p => <option key={p.id} value={p.id}>{p.name} ({teamName(p.team_id)})</option>)}
+              </select>
+              <button type="button" className="admin-button" disabled={saving || !seriesPlayerId} onClick={() => savePlayerAward('Man of the Series', seriesPlayerId)}>
+                {saving ? 'SAVING...' : (playerAwards.some(x => x.award_type === 'Man of the Series') ? 'UPDATE MAN OF THE SERIES' : 'SAVE MAN OF THE SERIES')}
+              </button>
+            </>
+          ) : <p>Available after all non-cancelled tournament matches are completed.</p>}
+          {playerAwards.find(x => x.award_type === 'Man of the Series') && (
+            <p>Current Man of the Series: <strong>{players.find(p => p.id === playerAwards.find(x => x.award_type === 'Man of the Series')?.player_id)?.name || 'Player'}</strong></p>
+          )}
+          {awardMessage && <p style={{ marginTop: 8, fontWeight: 700 }}>{awardMessage}</p>}
+        </section>
+
+        <section className="teams-section" style={{ marginTop: 20 }}>
+          <h2>📊 OVERALL PLAYER STATISTICS</h2>
+          <p style={{ margin: '0 0 10px', fontSize: 13, color: '#64748b' }}>
+            ALL PLAYER STATISTICS
+          </p>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', minWidth: 700, borderCollapse: 'collapse' }}>
+              <thead>
+                <tr style={{ background: '#10243a', color: '#fff' }}>
+                  <th style={{ padding: 9, textAlign: 'center', width: 44 }}>#</th>
+                  {statsColumns.map(column => {
+                    const isActive = statsSort.key === column.key
+                    return (
+                      <th
+                        key={column.key}
+                        aria-sort={isActive ? (statsSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                        style={{ padding: 0, textAlign: column.align || 'center' }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleStatsSort(column.key)}
+                          title={`Sort by ${column.label}`}
+                          style={{
+                            width: '100%',
+                            padding: 9,
+                            border: 0,
+                            cursor: 'pointer',
+                            font: 'inherit',
+                            fontWeight: 700,
+                            color: isActive ? '#fbbf24' : '#fff',
+                            background: isActive ? 'rgba(251, 191, 36, 0.16)' : 'transparent',
+                            textAlign: column.align || 'center',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          {column.label}
+                          <span style={{ marginLeft: 4, fontSize: 10, opacity: isActive ? 1 : 0.4 }}>
+                            {isActive ? (statsSort.dir === 'asc' ? '▲' : '▼') : '↕'}
+                          </span>
+                        </button>
+                      </th>
+                    )
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {sortedPlayerStats.map((p, index) => {
+                  const medal = getStatMedal(p, index)
+                  return (
+                    <tr key={p.id} style={{
+                      borderBottom: '1px solid #e2e8f0',
+                      background: medal ? '#fffbeb' : undefined
+                    }}>
+                      <td style={{ textAlign: 'center', padding: 9, whiteSpace: 'nowrap' }}>
+                        {medal || index + 1}
+                      </td>
+                      <td style={{ padding: 9, fontWeight: medal ? 700 : 400 }}>{p.name}</td>
+                      <td style={{ textAlign: 'center' }}>{p.matchesPlayed}</td>
+                      <td style={{ textAlign: 'center' }}>{p.runs}</td>
+                      <td style={{ textAlign: 'center' }}>{p.wickets}</td>
+                      <td style={{ textAlign: 'center' }}>{p.ballsFaced}</td>
+                      <td style={{ textAlign: 'center' }}>{p.strikeRate}</td>
+                      <td style={{ textAlign: 'center' }}>{p.oversBowled}</td>
+                      <td style={{ textAlign: 'center' }}>{p.economy}</td>
+                    </tr>
+                  )
+                })}
+                {sortedPlayerStats.length === 0 && (
+                  <tr><td colSpan="9" style={{ padding: 15, textAlign: 'center' }}>No player statistics yet.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
       </main>
 
       <SupportFooter />
