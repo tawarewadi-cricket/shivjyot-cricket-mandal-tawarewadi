@@ -577,7 +577,7 @@ function Admin() {
 
         const row = stats[playerId]
         row.runs += Number(ball.runs_scored || 0)
-        if (String(ball.extra_type || '').toLowerCase() !== 'wide') row.ballsFaced += 1
+        if (!['wide', 'no ball', 'noball'].includes(String(ball.extra_type || '').toLowerCase())) row.ballsFaced += 1
         if (Number(ball.runs_scored || 0) === 4) row.fours += 1
         if (Number(ball.runs_scored || 0) === 6) row.sixes += 1
       }
@@ -685,7 +685,9 @@ function Admin() {
     const runs = playerBalls.reduce(
       (sum, ball) => sum + Number(ball.runs_scored || 0), 0
     )
-    const balls = playerBalls.filter(ball => ball.extra_type !== 'Wide').length
+    const balls = playerBalls.filter(ball =>
+      !['wide', 'no ball', 'noball'].includes(String(ball.extra_type || '').toLowerCase())
+    ).length
     return `${runs} (${balls})`
   }
 
@@ -1108,9 +1110,11 @@ function Admin() {
     } else if (type === 'WD') {
       extraType = 'Wide'
       extraRuns = 1
-    } else if (type === 'NB') {
+    } else if (type === 'NB' || /^NB[1-6]$/.test(type)) {
+      // NB = 1 no-ball extra; NB1-NB6 add batter runs on top of that extra.
       extraType = 'No Ball'
       extraRuns = 1
+      runs = type === 'NB' ? 0 : Number(type.slice(2))
     } else if (type === 'D1' || type === 'D2') {
       // D1 / D2 team declared runs hain: batter score nahi badhega.
       // Existing database function ke supported Bye extra type se save hote hain.
@@ -1565,7 +1569,10 @@ function Admin() {
       const inning = allTournamentInnings.find(i => i.id === d.innings_id)
       return inning?.match_id
     }).filter(Boolean))
-    const ballsFaced = allTournamentDeliveries.filter(d => d.striker_id === player.id && d.extra_type !== 'Wide').length
+    const ballsFaced = allTournamentDeliveries.filter(d =>
+      d.striker_id === player.id &&
+      !['wide', 'no ball', 'noball'].includes(String(d.extra_type || '').toLowerCase())
+    ).length
     const legalBallsBowled = allTournamentDeliveries.filter(d => d.bowler_id === player.id && d.is_legal_ball).length
     const conceded = allTournamentDeliveries.filter(d => d.bowler_id === player.id)
       .reduce((sum, d) => sum + Number(d.runs_scored || 0) + (['Bye', 'Leg Bye'].includes(d.extra_type) ? 0 : Number(d.extra_runs || 0)), 0)
@@ -1744,7 +1751,8 @@ function Admin() {
         .filter(delivery => delivery.striker_id === player.id)
         .reduce((total, delivery) => total + Number(delivery.runs_scored || 0), 0)
       const balls = playerMatchBalls.filter(delivery =>
-        delivery.striker_id === player.id && delivery.extra_type !== 'Wide'
+        delivery.striker_id === player.id &&
+        !['wide', 'no ball', 'noball'].includes(String(delivery.extra_type || '').toLowerCase())
       ).length
       const wickets = playerMatchBalls.filter(delivery =>
         delivery.bowler_id === player.id && delivery.is_wicket &&
@@ -2023,57 +2031,6 @@ function Admin() {
                     </div>
                   </div>
 
-                  {/* CURRENT BATTERS - same layout as public App.jsx */}
-                  <div style={{
-                    margin: '0 0 20px', padding: 15, background: '#ffffff',
-                    borderRadius: 12, border: '1px solid #dbe3ec'
-                  }}>
-                    <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🏏 BATTING</h3>
-                    <div style={{ overflowX: 'auto' }}>
-                      <table style={{ width: '100%', minWidth: 0, tableLayout: 'fixed', borderCollapse: 'collapse', background: 'white' }}>
-                        <thead>
-                          <tr style={{ background: '#10243a', color: 'white' }}>
-                            <th style={{ textAlign: 'left', padding: 10 }}>Batter</th>
-                            <th style={{ padding: 10 }}>R</th>
-                            <th style={{ padding: 10 }}>B</th>
-                            <th style={{ padding: 10 }}>4s</th>
-                            <th style={{ padding: 10 }}>6s</th>
-                            <th style={{ padding: 10 }}>SR</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {[
-                            { player: strikerPlayer, isStriker: true },
-                            { player: nonStrikerPlayer, isStriker: false }
-                          ].filter(row => row.player && !dismissedPlayerIds.includes(row.player.id)).map(row => {
-                            const stats = battingStats.find(item => item.id === row.player.id)
-                            const runs = stats?.runs || 0
-                            const balls = stats?.ballsFaced || 0
-                            return (
-                              <tr key={row.player.id} style={{
-                                background: row.isStriker ? '#dcfce7' : 'white',
-                                fontWeight: row.isStriker ? 'bold' : 'normal',
-                                borderBottom: '1px solid #e2e8f0'
-                              }}>
-                                <td style={{ textAlign: 'left', padding: 10, overflowWrap: 'anywhere' }}>
-                                  {row.player.name}
-                                  {row.isStriker && <span style={{ marginLeft: 5, fontSize: 13 }}>🏏</span>}
-                                </td>
-                                <td style={{ textAlign: 'center', padding: 10 }}>{runs}</td>
-                                <td style={{ textAlign: 'center', padding: 10 }}>{balls}</td>
-                                <td style={{ textAlign: 'center', padding: 10 }}>{stats?.fours || 0}</td>
-                                <td style={{ textAlign: 'center', padding: 10 }}>{stats?.sixes || 0}</td>
-                                <td style={{ textAlign: 'center', padding: 10 }}>{balls > 0 ? ((runs / balls) * 100).toFixed(2) : '0.00'}</td>
-                              </tr>
-                            )
-                          })}
-                          {!strikerPlayer && !nonStrikerPlayer && (
-                            <tr><td colSpan="6" style={{ padding: 15, textAlign: 'center' }}>Batting will appear after selecting striker and non-striker.</td></tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
 
                   {/* PLAYER SELECTIONS */}
                   <div className="player-selection-grid">
@@ -2152,7 +2109,7 @@ function Admin() {
                   <div style={{
                     display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10
                   }}>
-                    {['0', '1', '2', '3', '4', '6', 'W', 'WD', 'NB', 'D1', 'D2', 'BD1', 'BD2'].map(value => (
+                    {['0', '1', '2', '3', '4', '6', 'W', 'WD', 'NB', 'NB1', 'NB2', 'NB3', 'NB4', 'NB6', 'D1', 'D2', 'BD1', 'BD2'].map(value => (
                       <button
                         key={value}
                         className="admin-button"
@@ -2166,7 +2123,7 @@ function Admin() {
                         style={{
                           minHeight: 48, fontSize: 19, borderRadius: 9,
                           background: value === 'W' ? '#dc2626'
-                            : value === 'WD' || value === 'NB' ? '#d97706'
+                            : value === 'WD' || value.startsWith('NB') ? '#d97706'
                             : undefined
                         }}
                       >
@@ -2226,6 +2183,58 @@ function Admin() {
                   <p style={{ marginTop: 8, fontSize: 12, color: '#64748b' }}>
                     WD = Wide | NB = No Ball | W = Wicket
                   </p>
+
+                  {/* CURRENT BATTERS - same layout as public App.jsx */}
+                  <div style={{
+                    margin: '0 0 20px', padding: 15, background: '#ffffff',
+                    borderRadius: 12, border: '1px solid #dbe3ec'
+                  }}>
+                    <h3 style={{ margin: '0 0 14px', color: '#10243a' }}>🏏 BATTING</h3>
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', minWidth: 0, tableLayout: 'fixed', borderCollapse: 'collapse', background: 'white' }}>
+                        <thead>
+                          <tr style={{ background: '#10243a', color: 'white' }}>
+                            <th style={{ textAlign: 'left', padding: 10 }}>Batter</th>
+                            <th style={{ padding: 10 }}>R</th>
+                            <th style={{ padding: 10 }}>B</th>
+                            <th style={{ padding: 10 }}>4s</th>
+                            <th style={{ padding: 10 }}>6s</th>
+                            <th style={{ padding: 10 }}>SR</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[
+                            { player: strikerPlayer, isStriker: true },
+                            { player: nonStrikerPlayer, isStriker: false }
+                          ].filter(row => row.player && !dismissedPlayerIds.includes(row.player.id)).map(row => {
+                            const stats = battingStats.find(item => item.id === row.player.id)
+                            const runs = stats?.runs || 0
+                            const balls = stats?.ballsFaced || 0
+                            return (
+                              <tr key={row.player.id} style={{
+                                background: row.isStriker ? '#dcfce7' : 'white',
+                                fontWeight: row.isStriker ? 'bold' : 'normal',
+                                borderBottom: '1px solid #e2e8f0'
+                              }}>
+                                <td style={{ textAlign: 'left', padding: 10, overflowWrap: 'anywhere' }}>
+                                  {row.player.name}
+                                  {row.isStriker && <span style={{ marginLeft: 5, fontSize: 13 }}>🏏</span>}
+                                </td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{runs}</td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{balls}</td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{stats?.fours || 0}</td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{stats?.sixes || 0}</td>
+                                <td style={{ textAlign: 'center', padding: 10 }}>{balls > 0 ? ((runs / balls) * 100).toFixed(2) : '0.00'}</td>
+                              </tr>
+                            )
+                          })}
+                          {!strikerPlayer && !nonStrikerPlayer && (
+                            <tr><td colSpan="6" style={{ padding: 15, textAlign: 'center' }}>Batting will appear after selecting striker and non-striker.</td></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
 
                   {/* BATTING SCORECARD */}
                   <div style={{
