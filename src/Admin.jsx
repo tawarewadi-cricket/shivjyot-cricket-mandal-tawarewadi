@@ -537,6 +537,8 @@ function Admin() {
     const extraType = (ball.extra_type || '').toLowerCase()
 
     if (ball.is_wicket) return 'W'
+    // Declared runs ko ball history mein unke button labels ke saath dikhayein.
+    if (['D1', 'D2', 'BD1', 'BD2'].includes(ball.commentary)) return ball.commentary
     if (extraType === 'wide') return extraRuns > 1 ? `WD+${extraRuns - 1}` : 'WD'
     if (extraType === 'no ball' || extraType === 'noball') return `NB+${runs + extraRuns}`
     if (extraType === 'bye') return `B${extraRuns}`
@@ -1109,6 +1111,15 @@ function Admin() {
     } else if (type === 'NB') {
       extraType = 'No Ball'
       extraRuns = 1
+    } else if (type === 'D1' || type === 'D2') {
+      // D1 / D2 team declared runs hain: batter score nahi badhega.
+      // Existing database function ke supported Bye extra type se save hote hain.
+      extraType = 'Bye'
+      extraRuns = type === 'D1' ? 1 : 2
+    } else if (type === 'BD1' || type === 'BD2') {
+      // Batter Declared: runs striker ke individual score aur team total mein jayenge.
+      // Strike ko in runs ke odd/even hone se change nahi karna hai.
+      runs = type === 'BD1' ? 1 : 2
     } else if (type === 'W') {
       isWicket = true
       selectedWicketType = wicketType
@@ -1274,9 +1285,10 @@ function Admin() {
         nextNonStriker = newBatterId
       }
     } else {
-      // Wide / No Ball ke penalty run se strike nahi badalti.
-      // Sirf batsman ke run (aur Bye / Leg Bye ke run) se badalti hai.
-      const crossingRuns = runs +
+      // D1 / D2 aur BD1 / BD2 par declared runs ki wajah se strike change nahi hoti.
+      // Baaki deliveries ka existing strike-change logic same hai.
+      const isDeclaredRuns = ['D1', 'D2', 'BD1', 'BD2'].includes(type)
+      const crossingRuns = isDeclaredRuns ? 0 : runs +
         (extraType === 'Bye' || extraType === 'Leg Bye' ? extraRuns : 0)
 
       if (crossingRuns % 2 === 1) {
@@ -2140,7 +2152,7 @@ function Admin() {
                   <div style={{
                     display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10
                   }}>
-                    {['0', '1', '2', '3', '4', '6', 'W', 'WD', 'NB'].map(value => (
+                    {['0', '1', '2', '3', '4', '6', 'W', 'WD', 'NB', 'D1', 'D2', 'BD1', 'BD2'].map(value => (
                       <button
                         key={value}
                         className="admin-button"

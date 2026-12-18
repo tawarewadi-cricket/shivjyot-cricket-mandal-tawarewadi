@@ -1,14 +1,25 @@
-
 * {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 body {
-  font-family: Arial, sans-serif;
-  background: #f1f5f9;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  background: #eef2f7;
   color: #172b4d;
+  -webkit-font-smoothing: antialiased;
+}
+
+img {
+  max-width: 100%;
 }
 
 .app {
@@ -20,17 +31,30 @@ body {
   background: linear-gradient(135deg, #071b35, #123f70, #0879c9);
   color: white;
   text-align: center;
-  padding: 30px 15px;
-  border-bottom: 4px solid #18baff;
-  box-shadow: 0 5px 20px rgba(0, 35, 75, 0.2);
+  padding: 20px 16px;
+  border-bottom: 3px solid #18baff;
+  box-shadow: 0 4px 16px rgba(0, 35, 75, 0.18);
 }
 
 .header h1 {
-  font-size: clamp(19px, 4vw, 34px);
-  font-weight: 900;
-  line-height: 1.5;
-  letter-spacing: 1px;
+  font-size: clamp(17px, 2.6vw, 26px);
+  font-weight: 800;
+  line-height: 1.4;
+  letter-spacing: 0.6px;
   overflow-wrap: anywhere;
+}
+
+.header p {
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #cfe6fa;
+  letter-spacing: 0.5px;
+}
+
+/* Admin header ke buttons ka extra upar ka gap hatao */
+.header .admin-button {
+  margin-top: 0;
 }
 
 /* NAVIGATION */
@@ -38,20 +62,21 @@ body {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   background: #092747;
-  padding: 12px 10px;
+  padding: 8px 10px;
   position: sticky;
   top: 0;
   z-index: 100;
+  box-shadow: 0 2px 8px rgba(0, 20, 45, 0.25);
 }
 
 .nav-button {
   background: transparent;
   color: #dbeafe;
   border: none;
-  padding: 13px 20px;
-  font-size: 14px;
+  padding: 9px 18px;
+  font-size: 13px;
   font-weight: 700;
   border-radius: 6px;
   cursor: pointer;
@@ -70,9 +95,9 @@ body {
 
 /* MAIN CONTAINER */
 .container {
-  max-width: 1100px;
+  max-width: 1180px;
   margin: auto;
-  padding: 25px 16px;
+  padding: 20px 16px;
 }
 
 /* SECTIONS */
@@ -81,10 +106,11 @@ body {
 .points,
 .teams-section {
   background: white;
-  padding: 22px;
-  margin-bottom: 22px;
+  padding: 18px;
+  margin-bottom: 18px;
   border-radius: 10px;
-  box-shadow: 0 3px 12px rgba(0, 35, 75, 0.07);
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 2px 8px rgba(0, 35, 75, 0.05);
 }
 
 .live-section h2,
@@ -92,8 +118,9 @@ body {
 .points h2,
 .teams-section h2 {
   color: #123f70;
-  margin-bottom: 18px;
-  font-size: 21px;
+  margin-bottom: 14px;
+  font-size: 18px;
+  font-weight: 800;
 }
 
 /* SCOREBOARD HEADING */
@@ -101,7 +128,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
   gap: 10px;
 }
 
@@ -112,11 +139,11 @@ body {
 .overs-badge {
   background: #0879c9;
   color: white;
-  padding: 9px 16px;
+  padding: 6px 12px;
   border-radius: 5px;
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 1px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
   white-space: nowrap;
 }
 
@@ -124,47 +151,48 @@ body {
 .match-card {
   background: #f0f7ff;
   border: 1px solid #d5e9fb;
-  padding: 22px;
+  padding: 18px;
   border-radius: 8px;
   text-align: center;
 }
 
 .match-card h3 {
   color: #071b35;
-  font-size: 21px;
-  margin-bottom: 12px;
+  font-size: 18px;
+  margin-bottom: 8px;
 }
 
 .match-card p {
   color: #64748b;
-  margin-top: 7px;
+  margin-top: 5px;
+  font-size: 13px;
 }
 
 .score {
-  font-size: 23px;
+  font-size: 21px;
   font-weight: bold;
   color: #0879c9 !important;
 }
 
 /* SCORE DETAILS */
 .score-details {
-  margin-top: 25px;
+  margin-top: 20px;
 }
 
 .score-details h3 {
   background: #123f70;
   color: white;
-  padding: 13px;
-  font-size: 16px;
-  margin-top: 20px;
+  padding: 10px 13px;
+  font-size: 14px;
+  margin-top: 16px;
   border-radius: 5px 5px 0 0;
 }
 
 .detail-message {
   background: #f0f7ff;
   color: #64748b;
-  padding: 18px;
-  font-size: 14px;
+  padding: 14px;
+  font-size: 13px;
   border: 1px solid #d5e9fb;
 }
 
@@ -173,16 +201,19 @@ table {
   width: 100%;
   border-collapse: collapse;
   text-align: center;
+  font-size: 13px;
 }
 
 th {
   background: #e1efff;
   color: #123f70;
-  padding: 14px 8px;
+  padding: 10px 8px;
+  font-size: 12px;
+  font-weight: 800;
 }
 
 td {
-  padding: 13px 8px;
+  padding: 9px 8px;
   border-bottom: 1px solid #e2e8f0;
 }
 
@@ -196,12 +227,12 @@ tbody tr:nth-child(even) {
 }
 
 .teams-section > h2 {
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .teams-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: 14px;
   align-items: start;
 }
@@ -213,18 +244,18 @@ tbody tr:nth-child(even) {
   border-radius: 9px;
   overflow: hidden;
   padding: 0;
-  box-shadow: 0 3px 10px rgba(0, 35, 75, 0.07);
+  box-shadow: 0 2px 8px rgba(0, 35, 75, 0.06);
   border-bottom: 3px solid #0879c9;
 }
 
 .team-card-heading {
   background: #123f70;
-  padding: 12px 14px;
+  padding: 10px 14px;
 }
 
 .team-card-heading h3 {
   color: #ffffff;
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1.4;
   margin: 0;
   overflow-wrap: anywhere;
@@ -240,7 +271,7 @@ tbody tr:nth-child(even) {
   justify-content: space-between;
   align-items: flex-start;
   gap: 8px;
-  margin-bottom: 9px;
+  margin-bottom: 8px;
   font-size: 12px;
   line-height: 1.5;
   color: #172b4d;
@@ -283,7 +314,7 @@ tbody tr:nth-child(even) {
 .players-table th {
   background: #e1efff;
   color: #123f70;
-  padding: 9px 6px;
+  padding: 8px 6px;
   font-size: 11px;
   white-space: nowrap;
 }
@@ -291,7 +322,7 @@ tbody tr:nth-child(even) {
 .players-table td {
   background: #ffffff;
   color: #172b4d;
-  padding: 9px 6px;
+  padding: 8px 6px;
   border-bottom: 1px solid #e2e8f0;
   font-size: 12px;
 }
@@ -338,18 +369,18 @@ tbody tr:nth-child(even) {
   background: linear-gradient(135deg, #071b35, #102f50, #123f70);
   color: white;
   text-align: center;
-  padding: 28px 16px 20px;
-  margin-top: 30px;
-  border-top: 4px solid #18baff;
+  padding: 22px 16px 16px;
+  margin-top: 26px;
+  border-top: 3px solid #18baff;
   box-shadow: 0 -4px 18px rgba(0, 35, 75, 0.08);
 }
 
 .footer h3 {
   color: #ffffff;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 800;
   letter-spacing: 0.4px;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
 }
 
 .contact-list {
@@ -357,8 +388,8 @@ tbody tr:nth-child(even) {
   justify-content: center;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 20px;
+  gap: 10px;
+  margin-bottom: 16px;
 }
 
 .contact-list a {
@@ -366,7 +397,7 @@ tbody tr:nth-child(even) {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 11px 16px;
+  padding: 9px 14px;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(125, 211, 252, 0.28);
   border-radius: 8px;
@@ -390,7 +421,7 @@ tbody tr:nth-child(even) {
 }
 
 .footer p {
-  padding-top: 15px;
+  padding-top: 12px;
   border-top: 1px solid rgba(203, 213, 225, 0.18);
   font-size: 12px;
   color: #cbd5e1;
@@ -399,24 +430,24 @@ tbody tr:nth-child(even) {
 
 /* TOURNAMENT SCHEDULE */
 .round-section {
-  margin-top: 15px;
+  margin-top: 14px;
 }
 
 .round-heading {
   background: #123f70;
   color: white;
-  padding: 9px 14px;
+  padding: 8px 14px;
   border-left: 4px solid #18baff;
   border-radius: 6px;
   margin-bottom: 9px;
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .schedule-card {
   background: #f0f7ff;
   border: 1px solid #d5e9fb;
   border-radius: 8px;
-  padding: 13px 16px;
+  padding: 11px 16px;
   margin-bottom: 9px;
   transition: 0.2s;
 }
@@ -431,7 +462,7 @@ tbody tr:nth-child(even) {
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .match-number {
@@ -457,7 +488,7 @@ tbody tr:nth-child(even) {
   text-align: center;
   color: #071b35;
   font-weight: 800;
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .schedule-teams strong {
@@ -472,13 +503,13 @@ tbody tr:nth-child(even) {
   text-align: center;
   color: #64748b;
   font-size: 11px;
-  margin-top: 9px;
+  margin-top: 8px;
 }
 
 /* ADMIN PANEL */
 .admin-page {
   min-height: 100vh;
-  background: #f1f5f9;
+  background: #eef2f7;
   display: flex;
   flex-direction: column;
 }
@@ -491,23 +522,27 @@ tbody tr:nth-child(even) {
 .admin-page label,
 .register-page label {
   display: block;
-  margin-top: 18px;
-  margin-bottom: 8px;
+  margin-top: 14px;
+  margin-bottom: 6px;
   color: #123f70;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .admin-page input,
 .admin-page select {
   width: 100%;
-  padding: 13px;
+  padding: 9px 12px;
   border: 1px solid #cbd5e1;
   border-radius: 6px;
-  font-size: 15px;
+  font-size: 14px;
   outline: none;
   background: white;
   color: #172b4d;
+}
+
+.admin-page input[type="checkbox"] {
+  width: auto;
 }
 
 .admin-page input:focus,
@@ -517,12 +552,13 @@ tbody tr:nth-child(even) {
 }
 
 .admin-button {
-  margin-top: 18px;
+  margin-top: 14px;
   background: #0879c9;
   color: white;
   border: none;
-  padding: 13px 22px;
+  padding: 10px 20px;
   border-radius: 6px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
   transition: 0.2s ease;
@@ -537,6 +573,27 @@ tbody tr:nth-child(even) {
   cursor: not-allowed;
 }
 
+/* UPDATE BALL - full-width 4-column button layout */
+.admin-page h3 + div[style*="repeat(3, 1fr)"] {
+  width: 100%;
+  max-width: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px !important;
+  align-items: stretch;
+}
+
+.admin-page h3 + div[style*="repeat(3, 1fr)"] .admin-button {
+  width: 100%;
+  min-width: 0;
+  min-height: 54px !important;
+  margin-top: 0 !important;
+  padding: 10px 12px;
+  font-size: 19px !important;
+  line-height: 1.2;
+  border-radius: 9px;
+}
+
 .admin-player {
   display: flex;
   justify-content: space-between;
@@ -545,8 +602,8 @@ tbody tr:nth-child(even) {
   background: #f0f7ff;
   border: 1px solid #d5e9fb;
   border-radius: 8px;
-  padding: 14px;
-  margin-top: 12px;
+  padding: 12px;
+  margin-top: 10px;
 }
 
 .admin-player strong {
@@ -569,8 +626,9 @@ tbody tr:nth-child(even) {
   border: none;
   background: #123f70;
   color: white;
-  padding: 9px 12px;
+  padding: 7px 12px;
   border-radius: 5px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -582,18 +640,18 @@ tbody tr:nth-child(even) {
 /* PLAYER SELECTION */
 .player-selection-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 16px 15px;
-  margin-top: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+  margin-top: 14px;
 }
 
 .player-selection-field {
   min-width: 0;
-  padding: 12px;
+  padding: 10px 12px;
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 11px;
-  box-shadow: 0 3px 10px rgba(15, 35, 55, 0.045);
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgba(15, 35, 55, 0.04);
   transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
@@ -608,16 +666,16 @@ tbody tr:nth-child(even) {
   justify-content: center;
   gap: 7px;
   width: auto;
-  min-height: 34px;
-  padding: 7px 13px;
-  margin: 0 0 10px;
+  min-height: 30px;
+  padding: 5px 12px;
+  margin: 0 0 8px;
   border: 1px solid transparent;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 900;
   line-height: 1.2;
-  letter-spacing: 0.65px;
-  box-shadow: 0 3px 7px rgba(15, 35, 55, 0.10);
+  letter-spacing: 0.6px;
+  box-shadow: 0 2px 6px rgba(15, 35, 55, 0.10);
   user-select: none;
 }
 
@@ -648,9 +706,9 @@ tbody tr:nth-child(even) {
 .admin-page select.player-role-select {
   display: block;
   width: 100%;
-  height: 43px;
+  height: 40px;
   min-width: 0;
-  padding: 8px 10px;
+  padding: 7px 10px;
   margin: 0;
   border-radius: 8px;
   font-size: 14px;
@@ -711,17 +769,17 @@ tbody tr:nth-child(even) {
 /* REGISTRATION PAGE */
 .register-page {
   min-height: 100vh;
-  background: #f1f5f9;
+  background: #eef2f7;
 }
 
 .register-page .teams-section {
   max-width: 750px;
-  margin: 25px auto;
+  margin: 22px auto;
   padding: 20px;
 }
 
 .register-page .teams-section > h2 {
-  font-size: 21px;
+  font-size: 19px;
   margin-bottom: 8px;
 }
 
@@ -793,8 +851,8 @@ tbody tr:nth-child(even) {
 .register-submit {
   display: block;
   width: 100%;
-  margin-top: 18px;
-  padding: 12px;
+  margin-top: 16px;
+  padding: 11px;
   font-size: 14px;
   border-radius: 6px;
 }
@@ -871,26 +929,37 @@ tbody tr:nth-child(even) {
   color: #92400e;
 }
 
+/* TABLET */
+@media (max-width: 900px) {
+  .container {
+    padding: 18px 12px;
+  }
+
+  .teams-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* MOBILE RESPONSIVE */
 @media (max-width: 600px) {
   .header {
-    padding: 24px 12px;
+    padding: 16px 12px;
   }
 
   .main-navigation {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 3px;
-    padding: 8px 4px;
+    padding: 6px 4px;
   }
 
   .nav-button {
-    padding: 12px 3px;
+    padding: 10px 3px;
     font-size: 11px;
   }
 
   .container {
-    padding: 16px 10px;
+    padding: 14px 10px;
   }
 
   .live-section,
@@ -898,10 +967,22 @@ tbody tr:nth-child(even) {
   .points,
   .teams-section {
     padding: 14px;
+    margin-bottom: 14px;
+  }
+
+  .live-section h2,
+  .next-match h2,
+  .points h2,
+  .teams-section h2 {
+    font-size: 16px;
+  }
+
+  .match-card {
+    padding: 14px;
   }
 
   .match-card h3 {
-    font-size: 18px;
+    font-size: 16px;
   }
 
   .teams-grid {
@@ -914,7 +995,7 @@ tbody tr:nth-child(even) {
   }
 
   .team-card-heading {
-    padding: 11px 12px;
+    padding: 10px 12px;
   }
 
   .team-card-heading h3 {
@@ -927,33 +1008,33 @@ tbody tr:nth-child(even) {
 
   th,
   td {
-    padding: 11px 5px;
+    padding: 9px 5px;
     font-size: 12px;
   }
 
   .players-table th,
   .players-table td {
-    padding: 9px 5px;
+    padding: 8px 5px;
     font-size: 11px;
   }
 
   .footer {
-    padding: 24px 12px 18px;
+    padding: 20px 12px 16px;
   }
 
   .footer h3 {
-    font-size: 17px;
+    font-size: 15px;
   }
 
   .contact-list {
     flex-direction: column;
     align-items: stretch;
-    gap: 10px;
+    gap: 8px;
   }
 
   .contact-list a {
     width: 100%;
-    padding: 11px 10px;
+    padding: 10px;
     font-size: 12px;
   }
 
@@ -963,7 +1044,7 @@ tbody tr:nth-child(even) {
   }
 
   .schedule-card {
-    padding: 11px 9px;
+    padding: 10px 9px;
     margin-bottom: 8px;
   }
 
@@ -981,35 +1062,49 @@ tbody tr:nth-child(even) {
     flex-direction: column;
   }
 
+  /* UPDATE BALL - 4 columns on phones, with responsive tap targets */
+  .admin-page h3 + div[style*="repeat(3, 1fr)"] {
+    width: 100%;
+    max-width: 100%;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px !important;
+  }
+
+  .admin-page h3 + div[style*="repeat(3, 1fr)"] .admin-button {
+    min-height: 48px !important;
+    padding: 8px 4px;
+    font-size: 16px !important;
+  }
+
   .player-selection-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
 
   .player-selection-field {
-    padding: 10px;
+    padding: 9px;
   }
 
   .admin-page .player-role-label {
-    min-height: 31px;
-    padding: 6px 9px;
+    min-height: 28px;
+    padding: 5px 8px;
     font-size: 10px;
     letter-spacing: 0.4px;
   }
 
   .admin-page select.player-role-select {
-    height: 41px;
+    height: 40px;
     padding: 7px 6px;
     font-size: 12px;
   }
 
   .register-page .teams-section {
-    margin: 15px 10px;
+    margin: 14px 10px;
     padding: 14px;
   }
 
   .register-page .teams-section > h2 {
-    font-size: 19px;
+    font-size: 17px;
   }
 
   .register-page label {
