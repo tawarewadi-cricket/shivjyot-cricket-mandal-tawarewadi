@@ -44,6 +44,7 @@ const getBallLabel = (ball) => {
   const type = (ball.extra_type || '').toLowerCase()
 
   if (ball.is_wicket) return 'W'
+  if (['D1', 'D2', 'BD1', 'BD2'].includes(ball.commentary)) return ball.commentary
   if (type === 'wide') return extras > 1 ? `WD+${extras - 1}` : 'WD'
   if (type === 'no ball' || type === 'noball') return `NB+${runs + extras}`
   if (type === 'bye') return `B${extras}`
@@ -51,6 +52,756 @@ const getBallLabel = (ball) => {
   if (runs === 0) return '•'
   return String(runs + extras)
 }
+
+/* ---------- Super Over + Scorecard helpers ---------- */
+
+const isDoneStatus = (status) =>
+  ['completed', 'complete', 'finished'].includes(
+    String(status || '').toLowerCase()
+  )
+
+// Super over innings pehchanan:
+// 1) innings.is_super_over = true  2) innings_type / type me "super over"
+// 3) innings_number 2 se bada ho (3, 4 ...)
+const isSuperOverInnings = (item) => {
+  if (!item) return false
+  if (item.is_super_over) return true
+
+  const kind = String(item.innings_type || item.type || '')
+    .toLowerCase()
+    .replace(/[\s_-]/g, '')
+
+  if (kind.includes('superover')) return true
+
+  return Number(item.innings_number || 0) > 2
+}
+
+const sortInnings = (list) =>
+  [...list].sort((a, b) => {
+    const superDiff =
+      Number(isSuperOverInnings(a)) - Number(isSuperOverInnings(b))
+    if (superDiff) return superDiff
+
+    const numberDiff =
+      Number(a.innings_number || 0) - Number(b.innings_number || 0)
+    if (numberDiff) return numberDiff
+
+    return new Date(a.created_at || 0).getTime() -
+      new Date(b.created_at || 0).getTime()
+  })
+
+const getInningsLabel = (item, list) => {
+  if (isSuperOverInnings(item)) {
+    const supers = list.filter(isSuperOverInnings)
+    const index = supers.findIndex(i => i.id === item.id)
+    const round = Math.floor(Math.max(index, 0) / 2) + 1
+
+    return `Super Over${round > 1 ? ` ${round}` : ''} · ${
+      index % 2 === 0 ? '1st' : '2nd'
+    } Innings`
+  }
+
+  return Number(item.innings_number) === 1 ? '1st Innings' : '2nd Innings'
+}
+
+const buildInningsCard = (inn, allDeliveries, battingOrders, players) => {
+  const balls = allDeliveries
+    .filter(ball => ball.innings_id === inn.id)
+    .sort((a, b) =>
+      new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    )
+
+  const batStats = new Map()
+  const bowlStats = new Map()
+  const overMap = new Map()
+  const fallOfWickets = []
+  const extrasBreakdown = { wd: 0, nb: 0, b: 0, lb: 0 }
+
+  const ensureBatter = (id) => {
+    if (!batStats.has(id)) {
+      batStats.set(id, {
+        playerId: id,
+        runs: 0,
+        balls: 0,
+        fours: 0,
+        sixes: 0,
+        out: false,
+        wicketType: '',
+        outBowlerId: null
+      })
+    }
+    return batStats.get(id)
+  }
+
+  const ensureBowler = (id) => {
+    if (!bowlStats.has(id)) {
+      bowlStats.set(id, {
+        playerId: id,
+        balls: 0,
+        runs: 0,
+        wickets: 0,
+        maidens: 0
+      })
+    }
+    return bowlStats.get(id)
+  }
+
+  let legal = 0
+  let runningTotal = 0
+  let wicketNo = 0
+
+  balls.forEach(ball => {
+    const runs = Number(ball.runs_scored || 0)
+    const extraRuns = Number(ball.extra_runs || 0)
+    const extraType = String(ball.extra_type || '').toLowerCase()
+    const wicketType = String(ball.wicket_type || '').toLowerCase()
+    const overIndex = Math.floor(legal / 6)
+
+    runningTotal += runs + extraRuns
+
+    if (extraType === 'wide') extrasBreakdown.wd += extraRuns
+    else if (extraType === 'no ball' || extraType === 'noball') extrasBreakdown.nb += extraRuns
+    else if (extraType === 'bye') extrasBreakdown.b += extraRuns
+    else if (extraType === 'leg bye') extrasBreakdown.lb += extraRuns
+
+    if (ball.striker_id) {
+      const row = ensureBatter(ball.striker_id)
+      row.runs += runs
+      if (extraType !== 'wide') row.balls += 1
+      if (runs === 4) row.fours += 1
+      if (runs === 6) row.sixes += 1
+    }
+
+    if (ball.non_striker_id) ensureBatter(ball.non_striker_id)
+
+    if (ball.bowler_id) {
+      const bowler = ensureBowler(ball.bowler_id)
+
+      if (ball.is_legal_ball) bowler.balls += 1
+
+      const conceded = runs + (['bye', 'leg bye'].includes(extraType) ? 0 : extraRuns)
+      bowler.runs += conceded
+
+      const key = `${ball.bowler_id}__${overIndex}`
+      if (!overMap.has(key)) overMap.set(key, { bowlerId: ball.bowler_id, legal: 0, runs: 0 })
+      const over = overMap.get(key)
+      over.runs += conceded
+      if (ball.is_legal_ball) over.legal += 1
+
+      if (ball.is_wicket && !['run out', 'retired out', 'retired'].includes(wicketType)) {
+        bowler.wickets += 1
+      }
+    }
+
+    if (ball.is_legal_ball) legal += 1
+
+    if (ball.is_wicket) {
+      const outId = ball.dismissed_player_id || ball.striker_id
+      if (outId) {
+        const outRow = ensureBatter(outId)
+        outRow.out = true
+        outRow.wicketType = ball.wicket_type || 'Out'
+        outRow.outBowlerId =
+          ['run out', 'retired out', 'retired'].includes(wicketType)
+            ? null
+            : ball.bowler_id || null
+
+        wicketNo += 1
+        fallOfWickets.push({
+          no: wicketNo,
+          runs: runningTotal,
+          playerId: outId,
+          over: formatOvers(legal)
+        })
+      }
+    }
+  })
+
+  overMap.forEach(over => {
+    if (over.legal === 6 && over.runs === 0) {
+      ensureBowler(over.bowlerId).maidens += 1
+    }
+  })
+
+  const orderedIds = battingOrders
+    .filter(item => item.innings_id === inn.id)
+    .sort((a, b) => a.batting_position - b.batting_position)
+    .map(item => item.player_id)
+
+  batStats.forEach((_, id) => {
+    if (!orderedIds.includes(id)) orderedIds.push(id)
+  })
+
+  const batting = orderedIds.filter(id => batStats.has(id)).map(id => batStats.get(id))
+
+  const didNotBat = players
+    .filter(p => p.team_id === inn.batting_team_id && !batStats.has(p.id))
+    .map(p => p.name)
+
+  return {
+    batting,
+    bowling: [...bowlStats.values()],
+    fallOfWickets,
+    didNotBat,
+    extrasBreakdown,
+    totalRuns: getTotalRuns(balls),
+    totalWickets: getTotalWickets(balls),
+    legalBalls: getLegalBalls(balls),
+    extras: getExtras(balls)
+  }
+}
+
+const formatDismissal = (row, getPlayerName, inningsDone) => {
+  if (!row.out) return inningsDone ? 'not out' : 'batting'
+
+  const type = String(row.wicketType || 'out').toLowerCase()
+  const bowler = row.outBowlerId ? getPlayerName(row.outBowlerId) : ''
+
+  if (!bowler) return row.wicketType || 'out'
+  if (type.includes('lbw')) return `lbw b ${bowler}`
+  if (type.includes('stump')) return `st b ${bowler}`
+  if (type.includes('caught')) return `caught b ${bowler}`
+  if (type.includes('bowled')) return `b ${bowler}`
+
+  return `${row.wicketType} b ${bowler}`
+}
+
+function Scorecard({
+  match,
+  matchInnings,
+  deliveries,
+  battingOrders,
+  players,
+  getTeamName,
+  getPlayerName,
+  resultText,
+  isCompleted,
+  onBack
+}) {
+  const [activeId, setActiveId] = useState(matchInnings[0]?.id || null)
+
+  const current =
+    matchInnings.find(item => item.id === activeId) || matchInnings[0] || null
+
+  const card = current
+    ? buildInningsCard(current, deliveries, battingOrders, players)
+    : null
+
+  const inningsDone = current ? isDoneStatus(current.status) : false
+
+  const extrasParts = card
+    ? [
+        card.extrasBreakdown.wd ? `wd ${card.extrasBreakdown.wd}` : '',
+        card.extrasBreakdown.nb ? `nb ${card.extrasBreakdown.nb}` : '',
+        card.extrasBreakdown.b ? `b ${card.extrasBreakdown.b}` : '',
+        card.extrasBreakdown.lb ? `lb ${card.extrasBreakdown.lb}` : ''
+      ].filter(Boolean)
+    : []
+
+  return (
+    <section className="public-section-card" style={{ marginTop: 0 }}>
+      <button type="button" className="sc-back" onClick={onBack}>
+        ← Back to Schedule
+      </button>
+
+      <h2 style={{ margin: '12px 0 4px' }}>
+        {getTeamName(match.team1_id)} vs {getTeamName(match.team2_id)}
+      </h2>
+
+      <p style={{ margin: '0 0 8px', color: '#64748b', fontSize: 13, fontWeight: 700 }}>
+        Match {match.match_number} |{' '}
+        {match.round_number ? `Round ${match.round_number}` : 'Tournament Match'}
+      </p>
+
+      {isCompleted && resultText && (
+        <p style={{ margin: '0 0 6px', color: '#166534', fontWeight: 800 }}>
+          🏆 {resultText}
+        </p>
+      )}
+
+      {matchInnings.length === 0 && (
+        <div className="public-empty">Scorecard not available for this match yet.</div>
+      )}
+
+      {matchInnings.length > 0 && (
+        <div className="sc-tabs">
+          {matchInnings.map(item => {
+            const inningsBalls = deliveries.filter(b => b.innings_id === item.id)
+
+            return (
+              <button
+                type="button"
+                key={item.id}
+                className={`sc-tab ${current?.id === item.id ? 'active' : ''}`}
+                onClick={() => setActiveId(item.id)}
+              >
+                {getInningsLabel(item, matchInnings)}
+                <small>
+                  {getTeamName(item.batting_team_id)} ·{' '}
+                  {getTotalRuns(inningsBalls)}/{getTotalWickets(inningsBalls)} (
+                  {formatOvers(getLegalBalls(inningsBalls))})
+                </small>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {current && card && (
+        <>
+          <h3 style={{ margin: '4px 0 10px' }}>
+            🏏 {getTeamName(current.batting_team_id)} — Batting
+          </h3>
+
+          <div className="public-table-wrap">
+            <table className="public-table" style={{ minWidth: 430 }}>
+              <thead>
+                <tr>
+                  <th>Batter</th>
+                  <th>R</th>
+                  <th>B</th>
+                  <th>4s</th>
+                  <th>6s</th>
+                  <th>SR</th>
+                </tr>
+              </thead>
+              <tbody>
+                {card.batting.map(row => (
+                  <tr key={row.playerId}>
+                    <td>
+                      <span className="public-player-name">{getPlayerName(row.playerId)}</span>
+                      <span className="public-player-sub">
+                        {formatDismissal(row, getPlayerName, inningsDone)}
+                      </span>
+                    </td>
+                    <td><strong>{row.runs}</strong></td>
+                    <td>{row.balls}</td>
+                    <td>{row.fours}</td>
+                    <td>{row.sixes}</td>
+                    <td>{row.balls > 0 ? ((row.runs / row.balls) * 100).toFixed(2) : '0.00'}</td>
+                  </tr>
+                ))}
+
+                {card.batting.length === 0 && (
+                  <tr>
+                    <td colSpan="6" style={{ textAlign: 'center' }}>No batting data yet.</td>
+                  </tr>
+                )}
+
+                <tr>
+                  <td>
+                    <strong>Extras</strong>
+                    {extrasParts.length > 0 && (
+                      <span className="public-player-sub">{extrasParts.join(', ')}</span>
+                    )}
+                  </td>
+                  <td colSpan="5" style={{ textAlign: 'right' }}>
+                    <strong>{card.extras}</strong>
+                  </td>
+                </tr>
+
+                <tr style={{ background: '#f1f5f9' }}>
+                  <td><strong>Total</strong></td>
+                  <td colSpan="5" style={{ textAlign: 'right' }}>
+                    <strong>
+                      {card.totalRuns}/{card.totalWickets} ({formatOvers(card.legalBalls)} ov)
+                    </strong>
+                    {' · '}RR {formatRunRate(card.totalRuns, card.legalBalls)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {card.didNotBat.length > 0 && (
+            <p style={{ fontSize: 12, color: '#475569', margin: '10px 0 0' }}>
+              <strong>Did not bat:</strong> {card.didNotBat.join(', ')}
+            </p>
+          )}
+
+          {card.fallOfWickets.length > 0 && (
+            <p style={{ fontSize: 12, color: '#475569', margin: '8px 0 0', lineHeight: 1.6 }}>
+              <strong>Fall of wickets:</strong>{' '}
+              {card.fallOfWickets
+                .map(f => `${f.runs}-${f.no} (${getPlayerName(f.playerId)}, ${f.over} ov)`)
+                .join(', ')}
+            </p>
+          )}
+
+          <h3 style={{ margin: '22px 0 10px' }}>
+            🔴 {getTeamName(
+              current.batting_team_id === match.team1_id ? match.team2_id : match.team1_id
+            )} — Bowling
+          </h3>
+
+          <div className="public-table-wrap">
+            <table className="public-table" style={{ minWidth: 430 }}>
+              <thead>
+                <tr>
+                  <th>Bowler</th>
+                  <th>O</th>
+                  <th>M</th>
+                  <th>R</th>
+                  <th>W</th>
+                  <th>Econ</th>
+                </tr>
+              </thead>
+              <tbody>
+                {card.bowling.map(row => (
+                  <tr key={row.playerId}>
+                    <td className="public-player-name">{getPlayerName(row.playerId)}</td>
+                    <td>{formatOvers(row.balls)}</td>
+                    <td>{row.maidens}</td>
+                    <td>{row.runs}</td>
+                    <td><strong>{row.wickets}</strong></td>
+                    <td>{row.balls > 0 ? ((row.runs * 6) / row.balls).toFixed(2) : '0.00'}</td>
+                  </tr>
+                ))}
+
+                {card.bowling.length === 0 && (
+                  <tr>
+                    <td colSpan="6" style={{ textAlign: 'center' }}>No bowling data yet.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
+/* ---------- SUPER OVER (alag tables: super_over_rounds / innings / deliveries) ---------- */
+
+function SuperOverInnings({ inn, deliveries, players, getTeamName, getPlayerName }) {
+  const balls = deliveries
+    .filter(ball => ball.innings_id === inn.id)
+    .sort((a, b) =>
+      new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    )
+
+  const runs = getTotalRuns(balls)
+  const wickets = getTotalWickets(balls)
+  const legal = getLegalBalls(balls)
+  const extrasTotal = getExtras(balls)
+  const live = String(inn.status || '').toLowerCase() === 'live'
+  const card = buildInningsCard(inn, deliveries, [], players)
+
+  const target = Number(inn.target_runs || 0)
+  const needed = Math.max(0, target - runs)
+  const ballsLeft = Math.max(0, 6 - legal)
+
+  const batters = [
+    { id: inn.current_striker_id, isStriker: true },
+    { id: inn.current_non_striker_id, isStriker: false }
+  ].filter(item => item.id)
+
+  const currentBowler = inn.current_bowler_id
+    ? card.bowling.find(row => row.playerId === inn.current_bowler_id) ||
+      { playerId: inn.current_bowler_id, balls: 0, runs: 0, wickets: 0 }
+    : null
+
+  const inningsLabel = inn.innings_number === 1 ? '1st Innings' : '2nd Innings'
+
+  return (
+    <div style={{ marginTop: 14 }}>
+      {live ? (
+        <div style={{
+          background: 'linear-gradient(145deg, #15324f, #1f4d73)',
+          color: '#ffffff', borderRadius: 12, padding: '14px 14px 12px',
+          boxShadow: '0 4px 12px rgba(15, 35, 55, 0.15)'
+        }}>
+          <div style={{
+            display: 'flex', justifyContent: 'space-between',
+            alignItems: 'flex-start', gap: 12, paddingBottom: 12,
+            borderBottom: '1px solid rgba(203, 213, 225, 0.22)'
+          }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <span style={{
+                display: 'inline-block', padding: '4px 12px', borderRadius: 20,
+                fontSize: 10, fontWeight: 900, background: '#fef3c7', color: '#92400e'
+              }}>
+                ⚡ SUPER OVER LIVE
+              </span>
+              <div style={{ fontSize: 22, fontWeight: 800, marginTop: 8, overflowWrap: 'anywhere' }}>
+                {getTeamName(inn.batting_team_id)}
+              </div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: '#bfdbfe', marginTop: 3 }}>
+                {inningsLabel}
+              </div>
+              {target > 0 && (
+                <div style={{ fontSize: 12, fontWeight: 700, color: '#bfdbfe', marginTop: 3 }}>
+                  Target: {target}
+                </div>
+              )}
+            </div>
+
+            <div style={{ textAlign: 'right', flexShrink: 0 }}>
+              <div style={{ fontSize: 36, lineHeight: 1.1, fontWeight: 800 }}>
+                {runs}/{wickets}
+              </div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: '#dbeafe', marginTop: 3 }}>
+                ({formatOvers(legal)}/1 ov)
+              </div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#bfdbfe', marginTop: 4 }}>
+                Extras: {extrasTotal} | RR: {formatRunRate(runs, legal)}
+              </div>
+            </div>
+          </div>
+
+          {batters.length > 0 && (
+            <div style={{ width: '100%', maxWidth: 420, margin: '12px auto 0' }}>
+              <div style={{
+                display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 70px 56px',
+                gap: 10, padding: '0 11px 4px', color: '#94a3b8',
+                fontSize: 11, fontWeight: 700, letterSpacing: 0.5
+              }}>
+                <span>BATTER</span>
+                <span style={{ textAlign: 'right' }}>R (B)</span>
+                <span style={{ textAlign: 'right' }}>SR</span>
+              </div>
+
+              {batters.map((batter, index) => {
+                const row = card.batting.find(item => item.playerId === batter.id)
+                const r = row?.runs || 0
+                const b = row?.balls || 0
+
+                return (
+                  <div key={batter.id} style={{
+                    display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 70px 56px',
+                    alignItems: 'center', gap: 10, padding: '10px 11px',
+                    marginBottom: index === 0 ? 5 : 0, borderRadius: 8,
+                    background: batter.isStriker ? 'rgba(134, 239, 172, 0.18)' : 'transparent',
+                    border: batter.isStriker ? '1px solid rgba(134, 239, 172, 0.55)' : '1px solid transparent'
+                  }}>
+                    <div style={{
+                      minWidth: 0, display: 'flex', alignItems: 'center', gap: 7,
+                      color: batter.isStriker ? '#86efac' : '#f1f5f9',
+                      fontSize: 15, fontWeight: batter.isStriker ? 800 : 600,
+                      overflowWrap: 'anywhere'
+                    }}>
+                      <span>{getPlayerName(batter.id)}</span>
+                      {batter.isStriker && <span style={{ fontSize: 16 }}>🏏</span>}
+                    </div>
+                    <strong style={{
+                      textAlign: 'right', whiteSpace: 'nowrap', fontSize: 16,
+                      color: batter.isStriker ? '#86efac' : '#e2e8f0',
+                      fontVariantNumeric: 'tabular-nums'
+                    }}>
+                      {r} ({b})
+                    </strong>
+                    <span style={{
+                      textAlign: 'right', fontSize: 13, fontWeight: 700,
+                      color: batter.isStriker ? '#86efac' : '#cbd5e1',
+                      fontVariantNumeric: 'tabular-nums'
+                    }}>
+                      {b > 0 ? ((r / b) * 100).toFixed(1) : '0.0'}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {(currentBowler || target > 0) && (
+            <div style={{
+              marginTop: 10, paddingTop: 10,
+              borderTop: '1px solid rgba(203, 213, 225, 0.22)',
+              textAlign: 'center', color: '#cbd5e1', fontSize: 14, lineHeight: 1.6
+            }}>
+              {currentBowler && (
+                <div>
+                  Bowler:{' '}
+                  <strong style={{ color: '#ffffff', fontSize: 15 }}>
+                    {getPlayerName(currentBowler.playerId)}
+                  </strong>{' '}
+                  <strong style={{ color: '#86efac', fontSize: 15, whiteSpace: 'nowrap' }}>
+                    {currentBowler.runs}-{currentBowler.wickets} ({formatOvers(currentBowler.balls)})
+                  </strong>
+                </div>
+              )}
+
+              {inn.innings_number === 2 && target > 0 && (
+                <div style={{ marginTop: 4, color: '#86efac', fontSize: 15, fontWeight: 800 }}>
+                  {needed > 0
+                    ? `${needed} ${needed === 1 ? 'run' : 'runs'} needed in ${ballsLeft} ${ballsLeft === 1 ? 'ball' : 'balls'}`
+                    : 'TARGET ACHIEVED!'}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div style={{
+            marginTop: 12, paddingTop: 12,
+            borderTop: '1px solid rgba(203, 213, 225, 0.22)'
+          }}>
+            <div style={{ fontSize: 12, fontWeight: 900, marginBottom: 10 }}>
+              SUPER OVER BALLS
+            </div>
+
+            <div className="public-ball-list">
+              {balls.map((ball, index) => (
+                <div
+                  key={ball.id || index}
+                  className={`public-ball ${
+                    ball.is_wicket
+                      ? 'wicket'
+                      : ball.extra_type
+                        ? 'extra'
+                        : (Number(ball.runs_scored) === 4 || Number(ball.runs_scored) === 6)
+                          ? 'boundary'
+                          : ''
+                  }`}
+                  title={ball.commentary || ''}
+                >
+                  {getBallLabel(ball)}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="public-batter-row" style={{
+          padding: '12px 14px', background: '#ffffff',
+          border: '1px solid #fde68a', borderRadius: 10
+        }}>
+          <div>
+            <strong>{getTeamName(inn.batting_team_id)}</strong>
+            <span style={{ display: 'block', fontSize: 11, marginTop: 2 }}>
+              Super Over · {inningsLabel}
+            </span>
+          </div>
+          <strong style={{ whiteSpace: 'nowrap' }}>
+            {runs}/{wickets} <span>({formatOvers(legal)}/1 ov)</span>
+          </strong>
+        </div>
+      )}
+
+      {balls.length > 0 && (
+        <>
+          <div className="public-table-wrap" style={{ marginTop: 10 }}>
+            <table className="public-table" style={{ minWidth: 430 }}>
+              <thead>
+                <tr>
+                  <th>Batter</th><th>R</th><th>B</th><th>4s</th><th>6s</th><th>SR</th>
+                </tr>
+              </thead>
+              <tbody>
+                {card.batting.map(row => (
+                  <tr key={row.playerId}>
+                    <td>
+                      <span className="public-player-name">{getPlayerName(row.playerId)}</span>
+                      <span className="public-player-sub">
+                        {formatDismissal(row, getPlayerName, !live)}
+                      </span>
+                    </td>
+                    <td><strong>{row.runs}</strong></td>
+                    <td>{row.balls}</td>
+                    <td>{row.fours}</td>
+                    <td>{row.sixes}</td>
+                    <td>{row.balls > 0 ? ((row.runs / row.balls) * 100).toFixed(2) : '0.00'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="public-table-wrap" style={{ marginTop: 10 }}>
+            <table className="public-table" style={{ minWidth: 430 }}>
+              <thead>
+                <tr>
+                  <th>Bowler</th><th>O</th><th>M</th><th>R</th><th>W</th><th>Econ</th>
+                </tr>
+              </thead>
+              <tbody>
+                {card.bowling.map(row => (
+                  <tr key={row.playerId}>
+                    <td className="public-player-name">{getPlayerName(row.playerId)}</td>
+                    <td>{formatOvers(row.balls)}</td>
+                    <td>{row.maidens}</td>
+                    <td>{row.runs}</td>
+                    <td><strong>{row.wickets}</strong></td>
+                    <td>{row.balls > 0 ? ((row.runs * 6) / row.balls).toFixed(2) : '0.00'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function SuperOverSection({
+  rounds, innings, deliveries, matchId, players, getTeamName, getPlayerName
+}) {
+  const matchRounds = rounds
+    .filter(round => round.match_id === matchId)
+    .sort((a, b) => Number(a.round_number || 0) - Number(b.round_number || 0))
+
+  if (matchRounds.length === 0) return null
+
+  return (
+    <section className="public-section-card" style={{
+      marginTop: 0, marginBottom: 22, background: '#fffbeb', borderColor: '#f59e0b'
+    }}>
+      <h3 style={{ margin: 0, color: '#92400e' }}>⚡ SUPER OVER</h3>
+      <p style={{ margin: '4px 0 0', fontSize: 12, color: '#78350f' }}>
+        1 over | 2 wickets = all out
+      </p>
+
+      {matchRounds.map(round => {
+        const roundInnings = innings
+          .filter(item => item.round_id === round.id)
+          .sort((a, b) => Number(a.innings_number) - Number(b.innings_number))
+
+        const status = String(round.status || '').toLowerCase()
+
+        return (
+          <div key={round.id} style={{ marginTop: 14 }}>
+            {matchRounds.length > 1 && (
+              <div style={{ fontWeight: 900, color: '#92400e', fontSize: 13 }}>
+                Super Over - Round {round.round_number}
+              </div>
+            )}
+
+            {round.winner_team_id && (
+              <p style={{ margin: '6px 0 0', fontWeight: 800, color: '#166534' }}>
+                🏆 {getTeamName(round.winner_team_id)} won the Super Over
+              </p>
+            )}
+
+            {status === 'tied' && !round.winner_team_id && (
+              <p style={{ margin: '6px 0 0', fontWeight: 800, color: '#92400e' }}>
+                Super Over Tied
+              </p>
+            )}
+
+            {roundInnings.length === 0 && (
+              <div className="public-empty" style={{ marginTop: 10 }}>
+                Super Over will start shortly...
+              </div>
+            )}
+
+            {roundInnings.map(inn => (
+              <SuperOverInnings
+                key={inn.id}
+                inn={inn}
+                deliveries={deliveries}
+                players={players}
+                getTeamName={getTeamName}
+                getPlayerName={getPlayerName}
+              />
+            ))}
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
 
 function Home() {
   const [teams, setTeams] = useState(initialTeams)
@@ -66,12 +817,16 @@ function Home() {
   const [matchResults, setMatchResults] = useState([])
   const [pointsData, setPointsData] = useState([])
   const [playerAwards, setPlayerAwards] = useState([])
+  const [soRounds, setSoRounds] = useState([])
+  const [soInnings, setSoInnings] = useState([])
+  const [soDeliveries, setSoDeliveries] = useState([])
 
   const [loadingLive, setLoadingLive] = useState(true)
   const [liveError, setLiveError] = useState('')
   const [loadingPoints, setLoadingPoints] = useState(true)
   const [pointsError, setPointsError] = useState('')
   const [lastUpdated, setLastUpdated] = useState(null)
+  const [scorecardMatchId, setScorecardMatchId] = useState(null)
 
   const navigate = useNavigate()
   const location = useLocation()
@@ -110,7 +865,10 @@ function Home() {
         orderResponse,
         resultResponse,
         pointsResponse,
-        awardsResponse
+        awardsResponse,
+        soRoundsResponse,
+        soInningsResponse,
+        soDeliveriesResponse
       ] = await Promise.all([
         supabase.from('teams').select('*'),
         supabase.from('players').select('*').order('batting_order'),
@@ -120,7 +878,10 @@ function Home() {
         supabase.from('innings_batting_order').select('*').order('batting_position'),
         supabase.from('match_results').select('*'),
         supabase.from('points_table').select('*'),
-        supabase.from('player_awards').select('*')
+        supabase.from('player_awards').select('*'),
+        supabase.from('super_over_rounds').select('*').order('round_number'),
+        supabase.from('super_over_innings').select('*').order('innings_number'),
+        supabase.from('super_over_deliveries').select('*').order('created_at')
       ])
 
       if (!isMounted) return
@@ -195,6 +956,15 @@ function Home() {
 
       if (!awardsResponse.error) setPlayerAwards(awardsResponse.data || [])
 
+      if (soRoundsResponse.error) console.error('Super Over rounds error:', soRoundsResponse.error)
+      else setSoRounds(soRoundsResponse.data || [])
+
+      if (soInningsResponse.error) console.error('Super Over innings error:', soInningsResponse.error)
+      else setSoInnings(soInningsResponse.data || [])
+
+      if (soDeliveriesResponse.error) console.error('Super Over deliveries error:', soDeliveriesResponse.error)
+      else setSoDeliveries(soDeliveriesResponse.data || [])
+
       if (pointsResponse.error) {
         console.error('Points table loading error:', pointsResponse.error)
         setPointsError(pointsResponse.error.message || 'Unable to load points table.')
@@ -225,10 +995,7 @@ function Home() {
   }, [])
 
   const activeInnings = innings
-    .filter(item => {
-      const status = (item.status || '').toLowerCase()
-      return !['completed', 'complete', 'finished'].includes(status)
-    })
+    .filter(item => !isDoneStatus(item.status))
     .sort((a, b) => {
       const aTime = new Date(a.created_at).getTime()
       const bTime = new Date(b.created_at).getTime()
@@ -244,24 +1011,16 @@ function Home() {
       )
 
   const nextDatabaseMatch = matches.find(match => {
-    const status = (match.status || '').toLowerCase()
-
-    return !['completed', 'complete', 'finished'].includes(status) &&
+    return !isDoneStatus(match.status) &&
       !innings.some(item =>
-        item.match_id === match.id &&
-        !['completed', 'complete', 'finished'].includes(
-          (item.status || '').toLowerCase()
-        )
+        item.match_id === match.id && !isDoneStatus(item.status)
       )
   })
 
   const completedMatches = matches
     .filter(match => {
-      const status = (match.status || '').toLowerCase()
       const hasResult = matchResults.some(result => result.match_id === match.id)
-
-      return hasResult ||
-        ['completed', 'complete', 'finished'].includes(status)
+      return hasResult || isDoneStatus(match.status)
     })
     .sort((a, b) => {
       const resultA = matchResults.find(result => result.match_id === a.id)
@@ -275,23 +1034,43 @@ function Home() {
       return Number(b.match_number || 0) - Number(a.match_number || 0)
     })
 
+  // Super Over live ho to wahi match Live Score pe dikhao
+  const soLiveInnings = soInnings
+    .filter(item => String(item.status || '').toLowerCase() === 'live')
+    .sort((a, b) =>
+      new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    )[0] || null
+
+  const soLiveRound = soLiveInnings
+    ? soRounds.find(round => round.id === soLiveInnings.round_id)
+    : null
+
+  const soLiveMatch = soLiveRound
+    ? matches.find(match => match.id === soLiveRound.match_id)
+    : null
+
   const selectedMatch =
+    soLiveMatch ||
     liveMatch ||
     completedMatches[0] ||
     nextDatabaseMatch ||
     matches[matches.length - 1] ||
     null
 
+  const getMatchInnings = (matchId) =>
+    sortInnings(innings.filter(item => item.match_id === matchId))
+
   const selectedMatchInnings = selectedMatch
-    ? innings
-        .filter(item => item.match_id === selectedMatch.id)
-        .sort((a, b) => a.innings_number - b.innings_number)
+    ? getMatchInnings(selectedMatch.id)
     : []
 
   const selectedInnings =
     selectedMatchInnings.find(item => item.id === activeInnings?.id) ||
     selectedMatchInnings[selectedMatchInnings.length - 1] ||
     null
+
+  const selectedInningsIsSuper = isSuperOverInnings(selectedInnings)
+  const superOverLiveHere = Boolean(soLiveMatch) && soLiveMatch.id === selectedMatch?.id
 
   const inningsDeliveries = selectedInnings
     ? deliveries
@@ -306,24 +1085,37 @@ function Home() {
   const legalBalls = getLegalBalls(inningsDeliveries)
   const extras = getExtras(inningsDeliveries)
 
-  const totalOvers = selectedMatch?.total_overs || 10
+  const totalOvers = selectedInningsIsSuper
+    ? (Number(selectedInnings?.total_overs) || 1)
+    : (selectedMatch?.total_overs || 10)
   const totalAvailableBalls = totalOvers * 6
   const ballsRemaining = Math.max(0, totalAvailableBalls - legalBalls)
 
-  const target = Number(selectedInnings?.target_runs || 0)
+  // Target: admin ne target_runs save kiya ho to wahi, warna pichhli innings ke score + 1
+  const sameKindInnings = selectedMatchInnings.filter(
+    item => isSuperOverInnings(item) === selectedInningsIsSuper
+  )
+  const positionInKind = sameKindInnings.findIndex(
+    item => item.id === selectedInnings?.id
+  )
+  const previousInnings =
+    positionInKind % 2 === 1 ? sameKindInnings[positionInKind - 1] : null
+  const fallbackTarget = previousInnings
+    ? getTotalRuns(deliveries.filter(ball => ball.innings_id === previousInnings.id)) + 1
+    : 0
+
+  const target = Number(selectedInnings?.target_runs || 0) || fallbackTarget
   const runsNeeded = Math.max(0, target - totalRuns)
 
-  const matchResult = selectedMatch
-    ? matchResults.find(result => result.match_id === selectedMatch.id)
-    : null
+  const buildResultText = (match) => {
+    const result = matchResults.find(item => item.match_id === match.id)
 
-  const matchResultText = (() => {
-    if (!matchResult) return ''
+    if (!result) return ''
 
-    if (matchResult.is_tied) return 'Match Tied'
+    if (result.is_tied && !result.winner_team_id) return 'Match Tied'
 
-    const winnerName = getTeamName(matchResult.winner_team_id)
-    const description = (matchResult.result_description || '').trim()
+    const winnerName = getTeamName(result.winner_team_id)
+    const description = (result.result_description || '').trim()
 
     if (description) {
       if (
@@ -346,7 +1138,9 @@ function Home() {
       }
     }
 
-    const resultInnings = selectedMatchInnings.map(inningsItem => {
+    const matchInningsList = getMatchInnings(match.id)
+
+    const summarize = (inningsItem) => {
       const inningsBalls = deliveries.filter(
         ball => ball.innings_id === inningsItem.id
       )
@@ -357,14 +1151,36 @@ function Home() {
         runs: getTotalRuns(inningsBalls),
         wickets: getTotalWickets(inningsBalls)
       }
-    })
+    }
+
+    const superInnings = matchInningsList.filter(isSuperOverInnings).map(summarize)
+
+    // Super Over se jeeta hua match
+    if (superInnings.length > 0 && result.winner_team_id) {
+      const winnerSuper = [...superInnings]
+        .reverse()
+        .find(item => item.teamId === result.winner_team_id)
+      const loserSuper = [...superInnings]
+        .reverse()
+        .find(item => item.teamId !== result.winner_team_id)
+
+      if (winnerSuper && loserSuper) {
+        return `${winnerName} Won the Super Over (${winnerSuper.runs}/${winnerSuper.wickets} vs ${loserSuper.runs}/${loserSuper.wickets})`
+      }
+
+      return `${winnerName} Won the Super Over`
+    }
+
+    const resultInnings = matchInningsList
+      .filter(item => !isSuperOverInnings(item))
+      .map(summarize)
 
     const winnerInnings = resultInnings.find(
-      item => item.teamId === matchResult.winner_team_id
+      item => item.teamId === result.winner_team_id
     )
 
     const loserInnings = resultInnings.find(
-      item => item.teamId !== matchResult.winner_team_id
+      item => item.teamId !== result.winner_team_id
     )
 
     if (winnerInnings && loserInnings) {
@@ -384,12 +1200,24 @@ function Home() {
     return description
       ? `${winnerName} ${description}`
       : `${winnerName} Won`
-  })()
+  }
 
-  const isMatchCompleted = Boolean(matchResult) ||
-    ['completed', 'complete', 'finished'].includes(
-      (selectedMatch?.status || '').toLowerCase()
-    )
+  const matchResult = selectedMatch
+    ? matchResults.find(result => result.match_id === selectedMatch.id)
+    : null
+
+  const matchResultText = selectedMatch ? buildResultText(selectedMatch) : ''
+
+  // Super over chal raha ho aur final winner abhi decide nahi hua (tie result save hai)
+  // to match "completed" nahi, "live" dikhana hai.
+  const superOverRunning =
+    selectedInningsIsSuper &&
+    !isDoneStatus(selectedInnings?.status) &&
+    !matchResult?.winner_team_id
+
+  const isMatchCompleted =
+    (Boolean(matchResult) || isDoneStatus(selectedMatch?.status)) &&
+    !superOverRunning
 
   // Sirf un matches ke awards dikhao jinka result/completed status abhi bhi maujood hai.
   // Admin reset ke baad purane awards (player_awards table me bache hue) hide ho jayenge.
@@ -397,7 +1225,7 @@ function Home() {
     matches
       .filter(match =>
         matchResults.some(result => result.match_id === match.id) ||
-        ['completed', 'complete', 'finished'].includes((match.status || '').toLowerCase())
+        isDoneStatus(match.status)
       )
       .map(match => match.id)
   )
@@ -410,23 +1238,32 @@ function Home() {
   const manOfTheSeriesAward = completedMatchIds.size > 0
     ? playerAwards.find(a => a.award_type === 'Man of the Series')
     : null
+
+  // Super Over ke runs/wickets career stats me count nahi hote (cricket rule)
+  const superInningsIds = new Set(
+    innings.filter(isSuperOverInnings).map(item => item.id)
+  )
+  const statDeliveries = deliveries.filter(
+    d => !superInningsIds.has(d.innings_id)
+  )
+
   const overallPlayerStats = players.map(player => {
-    const playerDeliveries = deliveries.filter(d =>
+    const playerDeliveries = statDeliveries.filter(d =>
       d.striker_id === player.id || d.bowler_id === player.id || d.dismissed_player_id === player.id
     )
-    const runs = deliveries.filter(d => d.striker_id === player.id)
+    const runs = statDeliveries.filter(d => d.striker_id === player.id)
       .reduce((sum, d) => sum + Number(d.runs_scored || 0), 0)
-    const wickets = deliveries.filter(d => d.bowler_id === player.id && d.is_wicket &&
+    const wickets = statDeliveries.filter(d => d.bowler_id === player.id && d.is_wicket &&
       !['run out', 'retired out'].includes(String(d.wicket_type || '').toLowerCase())).length
     const matchIds = new Set(playerDeliveries.map(d => innings.find(i => i.id === d.innings_id)?.match_id).filter(Boolean))
-    const ballsFaced = deliveries.filter(d => d.striker_id === player.id && String(d.extra_type || '').toLowerCase() !== 'wide').length
-    const legalBalls = deliveries.filter(d => d.bowler_id === player.id && d.is_legal_ball).length
-    const conceded = deliveries.filter(d => d.bowler_id === player.id).reduce((sum, d) =>
+    const ballsFaced = statDeliveries.filter(d => d.striker_id === player.id && String(d.extra_type || '').toLowerCase() !== 'wide').length
+    const bowledBalls = statDeliveries.filter(d => d.bowler_id === player.id && d.is_legal_ball).length
+    const conceded = statDeliveries.filter(d => d.bowler_id === player.id).reduce((sum, d) =>
       sum + Number(d.runs_scored || 0) + (['bye', 'leg bye'].includes(String(d.extra_type || '').toLowerCase()) ? 0 : Number(d.extra_runs || 0)), 0)
     return { ...player, matchesPlayed: matchIds.size, runs, wickets, ballsFaced,
       strikeRate: ballsFaced ? (runs * 100 / ballsFaced).toFixed(2) : '0.00',
-      oversBowled: `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`,
-      economy: legalBalls ? (conceded * 6 / legalBalls).toFixed(2) : '0.00' }
+      oversBowled: `${Math.floor(bowledBalls / 6)}.${bowledBalls % 6}`,
+      economy: bowledBalls ? (conceded * 6 / bowledBalls).toFixed(2) : '0.00' }
   }).sort((x, y) => y.runs - x.runs || y.wickets - x.wickets)
 
   const isLive = Boolean(selectedInnings) && !isMatchCompleted
@@ -588,6 +1425,10 @@ function Home() {
 
   const playoffsReady =
     allLeagueMatchesCompleted && playoffTeams.length === 3
+
+  const scorecardMatch = scorecardMatchId
+    ? matches.find(match => match.id === scorecardMatchId)
+    : null
 
   return (
     <div className="app">
@@ -1100,6 +1941,71 @@ function Home() {
           font-size: 13px;
         }
 
+        .schedule-card.clickable {
+          cursor: pointer;
+          transition: transform .15s ease, box-shadow .15s ease;
+        }
+
+        .schedule-card.clickable:hover {
+          transform: translateY(-2px);
+          box-shadow: 0 6px 16px rgba(15, 23, 42, .14);
+        }
+
+        .scorecard-link {
+          margin: 8px 0 0;
+          text-align: center;
+          color: #2563eb;
+          font-size: 12px;
+          font-weight: 800;
+        }
+
+        .sc-back {
+          padding: 8px 14px;
+          border: 1px solid #cbd5e1;
+          border-radius: 8px;
+          background: #f8fafc;
+          color: #1e293b;
+          font-size: 13px;
+          font-weight: 800;
+          cursor: pointer;
+        }
+
+        .sc-tabs {
+          display: flex;
+          gap: 8px;
+          margin: 14px 0 18px;
+          overflow-x: auto;
+          padding-bottom: 4px;
+        }
+
+        .sc-tab {
+          flex: 1 0 auto;
+          min-width: 150px;
+          padding: 10px 12px;
+          border: 1px solid #cbd5e1;
+          border-radius: 10px;
+          background: #ffffff;
+          color: #1e293b;
+          font-size: 12px;
+          font-weight: 900;
+          text-align: left;
+          cursor: pointer;
+        }
+
+        .sc-tab small {
+          display: block;
+          margin-top: 4px;
+          font-size: 11px;
+          font-weight: 700;
+          opacity: .85;
+        }
+
+        .sc-tab.active {
+          background: #10243a;
+          border-color: #10243a;
+          color: #ffffff;
+        }
+
         @media (max-width: 600px) {
           .playoff-section {
             padding: 16px 10px;
@@ -1144,7 +2050,10 @@ function Home() {
           <button
             key={tab.name}
             className={activeTab === tab.name ? 'nav-button active' : 'nav-button'}
-            onClick={() => navigate(tab.path)}
+            onClick={() => {
+              setScorecardMatchId(null)
+              navigate(tab.path)
+            }}
           >
             {tab.name === 'Live Score' && '🏏 '}
             {tab.name === 'Schedule' && '📅 '}
@@ -1163,7 +2072,9 @@ function Home() {
               <div className="scoreboard-heading">
                 <h2>🔴 Live Match Centre</h2>
                 <span className="overs-badge">
-                  {selectedMatch?.total_overs || 10} OVERS
+                  {(selectedInningsIsSuper || superOverLiveHere)
+                    ? 'SUPER OVER'
+                    : `${selectedMatch?.total_overs || 10} OVERS`}
                 </span>
               </div>
 
@@ -1183,6 +2094,16 @@ function Home() {
 
               {!loadingLive && selectedMatch && (
                 <>
+                  <SuperOverSection
+                    rounds={soRounds}
+                    innings={soInnings}
+                    deliveries={soDeliveries}
+                    matchId={selectedMatch.id}
+                    players={players}
+                    getTeamName={getTeamName}
+                    getPlayerName={getPlayerName}
+                  />
+
                   <div className="public-live-card">
                     <div className="public-live-top">
                       <h3>
@@ -1347,10 +2268,17 @@ function Home() {
                                       left: '50%',
                                       transform: 'translateX(-50%)',
                                       margin: 0,
-                                      zIndex: 2
+                                      zIndex: 2,
+                                      whiteSpace: 'nowrap'
                                     }}
                                     >
-                                      {isMatchCompleted ? 'MATCH COMPLETED' : '● LIVE'}
+                                      {isMatchCompleted
+                                        ? (matchResult?.is_tied && !matchResult?.winner_team_id
+                                            ? 'MATCH TIED'
+                                            : 'MATCH COMPLETED')
+                                        : selectedInningsIsSuper
+                                          ? '● SUPER OVER LIVE'
+                                          : '● LIVE'}
                                     </span>
                                     <div style={{
                                       fontSize: 22, fontWeight: 800, lineHeight: 1.2,
@@ -1359,7 +2287,7 @@ function Home() {
                                       {getTeamName(selectedInnings.batting_team_id)}
                                     </div>
                                     <div style={{ fontSize: 13, fontWeight: 600, color: '#bfdbfe', marginTop: 3 }}>
-                                      {selectedInnings.innings_number === 1 ? '1st Innings' : '2nd Innings'}
+                                      {getInningsLabel(selectedInnings, selectedMatchInnings)}
                                     </div>
                                     {target > 0 && (
                                       <div style={{ fontSize: 12, fontWeight: 700, color: '#bfdbfe', marginTop: 3 }}>
@@ -1487,7 +2415,7 @@ function Home() {
                                     marginBottom: 10,
                                     textAlign: 'left'
                                   }}>
-                                    LAST 15 BALLS
+                                    {selectedInningsIsSuper ? 'SUPER OVER BALLS' : 'LAST 15 BALLS'}
                                   </div>
 
                                   <div className="public-ball-list">
@@ -1519,6 +2447,34 @@ function Home() {
                                   </div>
                                 </div>
                               </div>
+
+                              {selectedMatchInnings.length > 1 && (
+                                <div style={{
+                                  margin: '0 12px 20px', padding: 15, background: '#ffffff',
+                                  borderRadius: 12, border: '1px solid #dbe3ec'
+                                }}>
+                                  <h3 style={{ margin: '0 0 8px', color: '#10243a' }}>📋 INNINGS SUMMARY</h3>
+
+                                  {selectedMatchInnings.map(item => {
+                                    const itemBalls = deliveries.filter(b => b.innings_id === item.id)
+
+                                    return (
+                                      <div className="public-batter-row" key={item.id}>
+                                        <div>
+                                          <strong>{getTeamName(item.batting_team_id)}</strong>
+                                          <span style={{ display: 'block', fontSize: 11, marginTop: 2 }}>
+                                            {getInningsLabel(item, selectedMatchInnings)}
+                                          </span>
+                                        </div>
+                                        <strong style={{ whiteSpace: 'nowrap' }}>
+                                          {getTotalRuns(itemBalls)}/{getTotalWickets(itemBalls)}{' '}
+                                          <span>({formatOvers(getLegalBalls(itemBalls))})</span>
+                                        </strong>
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+                              )}
 
                               <div style={{
                                 margin: '0 12px 20px', padding: 15, background: '#ffffff',
@@ -1754,7 +2710,7 @@ function Home() {
         {activeTab === 'Player Stats' && (
           <section className="public-section-card">
             <h2>📊 Overall Player Statistics</h2>
-            <p>Complete tournament performance — batting and bowling.</p>
+            <p>Complete tournament performance — batting and bowling. (Super Over stats are not counted.)</p>
             <div className="public-table-wrap">
               <table className="public-table" style={{ minWidth: 680 }}>
                 <thead><tr><th>Player</th><th>Mat</th><th>Runs</th><th>Wkts</th><th>Balls</th><th>SR</th><th>Overs</th><th>Econ</th></tr></thead>
@@ -1766,7 +2722,26 @@ function Home() {
           </section>
         )}
 
-        {activeTab === 'Schedule' && (
+        {activeTab === 'Schedule' && scorecardMatch && (
+          <Scorecard
+            key={scorecardMatch.id}
+            match={scorecardMatch}
+            matchInnings={getMatchInnings(scorecardMatch.id)}
+            deliveries={deliveries}
+            battingOrders={battingOrders}
+            players={players}
+            getTeamName={getTeamName}
+            getPlayerName={getPlayerName}
+            resultText={buildResultText(scorecardMatch)}
+            isCompleted={
+              matchResults.some(item => item.match_id === scorecardMatch.id) ||
+              isDoneStatus(scorecardMatch.status)
+            }
+            onBack={() => setScorecardMatchId(null)}
+          />
+        )}
+
+        {activeTab === 'Schedule' && !scorecardMatch && (
           <section className="next-match">
             <h2>📅 Tournament Schedule</h2>
 
@@ -1784,9 +2759,18 @@ function Home() {
 
                     {roundMatches.map(match => {
                       const result = matchResults.find(item => item.match_id === match.id)
+                      const hasScorecard = innings.some(item => item.match_id === match.id)
 
                       return (
-                        <div className="schedule-card" key={match.id}>
+                        <div
+                          className={`schedule-card ${hasScorecard ? 'clickable' : ''}`}
+                          key={match.id}
+                          onClick={() => {
+                            if (!hasScorecard) return
+                            setScorecardMatchId(match.id)
+                            window.scrollTo({ top: 0, behavior: 'smooth' })
+                          }}
+                        >
                           <div className="schedule-match-info">
                             <span className="match-number">Match {match.match_number}</span>
                             <span className="match-status">
@@ -1806,8 +2790,12 @@ function Home() {
 
                           {result && (
                             <p style={{ textAlign: 'center', fontWeight: 700 }}>
-                              {result.result_description}
+                              {buildResultText(match) || result.result_description}
                             </p>
+                          )}
+
+                          {hasScorecard && (
+                            <p className="scorecard-link">View Scorecard ›</p>
                           )}
                         </div>
                       )

@@ -5,6 +5,9 @@ import './App.css'
 // Out hua player: run out me non-striker bhi ho sakta hai, warna striker
 const getDismissedId = ball => ball.dismissed_player_id || ball.striker_id
 
+// Super Over me kitne wicket par team all out hogi
+const SO_MAX_WICKETS = 2
+
 function SupportFooter() {
   return (
     <footer className="footer">
@@ -87,6 +90,36 @@ function Admin() {
 
   // OVERALL PLAYER STATISTICS sorting (default: sabse zyada runs wale upar)
   const [statsSort, setStatsSort] = useState({ key: 'runs', dir: 'desc' })
+
+  // SUPER OVER (alag tables: normal match ke innings / deliveries ko touch nahi karta)
+  const [soRounds, setSoRounds] = useState([])
+  const [soInnings, setSoInnings] = useState([])
+  const [soDeliveries, setSoDeliveries] = useState([])
+  const [soStriker, setSoStriker] = useState('')
+  const [soNonStriker, setSoNonStriker] = useState('')
+  const [soBowler, setSoBowler] = useState('')
+  const [soWicketType, setSoWicketType] = useState('Bowled')
+  const [soRunOutPicker, setSoRunOutPicker] = useState(false)
+  const [soTieChoice, setSoTieChoice] = useState('Another Super Over')
+  const [soSaving, setSoSaving] = useState(false)
+  const [soMessage, setSoMessage] = useState('')
+
+  // SUPER OVER BALL EDIT
+  const [soEditingBall, setSoEditingBall] = useState(null)
+  const [soEditRuns, setSoEditRuns] = useState('0')
+  const [soEditExtraType, setSoEditExtraType] = useState('')
+  const [soEditExtraRuns, setSoEditExtraRuns] = useState('0')
+  const [soEditIsWicket, setSoEditIsWicket] = useState(false)
+  const [soEditWicketType, setSoEditWicketType] = useState('Bowled')
+  const [soEditMessage, setSoEditMessage] = useState('')
+
+  const soLatestRound = soRounds[soRounds.length - 1] || null
+  const soRoundInnings = soLatestRound
+    ? soInnings
+        .filter(item => item.round_id === soLatestRound.id)
+        .sort((a, b) => a.innings_number - b.innings_number)
+    : []
+  const soLiveInnings = soRoundInnings.find(item => item.status === 'Live') || null
 
   useEffect(() => {
     if (lockSeconds <= 0) return
@@ -173,6 +206,15 @@ function Admin() {
     setDataReady(false)
     setTiePending(false)
     setMatchResult(null)
+    setSoRounds([])
+    setSoInnings([])
+    setSoDeliveries([])
+    setSoStriker('')
+    setSoNonStriker('')
+    setSoBowler('')
+    setSoRunOutPicker(false)
+    setSoEditingBall(null)
+    setSoMessage('')
   }
 
   // LOAD DATA
@@ -379,6 +421,71 @@ function Admin() {
     )
   }
 
+  // LOAD SUPER OVER DATA (alag Super Over tables se; normal match data ko touch nahi karta)
+  const loadSuperOver = async (matchId, applySelection = false) => {
+    if (!matchId) return
+
+    const roundsResult = await supabase
+      .from('super_over_rounds')
+      .select('*')
+      .eq('match_id', matchId)
+      .order('round_number')
+
+    if (roundsResult.error) {
+      setSoMessage(roundsResult.error.message)
+      return
+    }
+
+    const rounds = roundsResult.data || []
+    setSoRounds(rounds)
+
+    if (rounds.length === 0) {
+      setSoInnings([])
+      setSoDeliveries([])
+      return
+    }
+
+    const inningsResult = await supabase
+      .from('super_over_innings')
+      .select('*')
+      .in('round_id', rounds.map(round => round.id))
+      .order('innings_number')
+
+    if (inningsResult.error) {
+      setSoMessage(inningsResult.error.message)
+      return
+    }
+
+    const loadedInnings = inningsResult.data || []
+    setSoInnings(loadedInnings)
+
+    let loadedBalls = []
+
+    if (loadedInnings.length > 0) {
+      const ballsResult = await supabase
+        .from('super_over_deliveries')
+        .select('*')
+        .in('innings_id', loadedInnings.map(item => item.id))
+        .order('created_at')
+
+      if (ballsResult.error) {
+        setSoMessage(ballsResult.error.message)
+        return
+      }
+
+      loadedBalls = ballsResult.data || []
+    }
+
+    setSoDeliveries(loadedBalls)
+
+    if (applySelection) {
+      const live = loadedInnings.find(item => item.status === 'Live')
+      setSoStriker(live?.current_striker_id || '')
+      setSoNonStriker(live?.current_non_striker_id || '')
+      setSoBowler(live?.current_bowler_id || '')
+    }
+  }
+
   // LOAD MATCH INNINGS
   const loadInnings = async (matchId) => {
     if (!matchId) return
@@ -386,6 +493,15 @@ function Admin() {
     setMessage('Loading match...')
     setTiePending(false)
     setMatchResult(null)
+    setSoRounds([])
+    setSoInnings([])
+    setSoDeliveries([])
+    setSoStriker('')
+    setSoNonStriker('')
+    setSoBowler('')
+    setSoRunOutPicker(false)
+    setSoEditingBall(null)
+    setSoMessage('')
 
     const [inningsResult] = await Promise.all([
       supabase.from('innings')
@@ -426,6 +542,8 @@ function Admin() {
         }
       }
     }
+
+    await loadSuperOver(matchId, true)
 
     setMessage('')
   }
@@ -512,6 +630,15 @@ function Admin() {
       setRunOutPicker(false)
       setTiePending(false)
       setMatchResult(null)
+      setSoRounds([])
+      setSoInnings([])
+      setSoDeliveries([])
+      setSoStriker('')
+      setSoNonStriker('')
+      setSoBowler('')
+      setSoRunOutPicker(false)
+      setSoEditingBall(null)
+      setSoMessage('')
       setMessage(`Match ${matchData.match_number} restarted. All scoring data for this match was cleared and status is Upcoming. Points table updated.`)
     } else {
       setMessage(`Match ${matchData.match_number} cancelled. Existing scoring data was preserved. Points table updated.`)
@@ -769,7 +896,7 @@ function Admin() {
         setMessage('Match result saved! Points table updated successfully.')
       }
     } else {
-      setMessage('Match tied! Super Over is pending. Super Over scoring will be added separately.')
+      setMessage('Match tied! Super Over selected. Press START SUPER OVER below.')
     }
 
     const { data: updatedMatches } = await supabase
@@ -1369,6 +1496,625 @@ function Admin() {
     await recordBall('W', outPlayerId)
   }
 
+  // =====================================================================
+  // SUPER OVER
+  // 1 over | saare players available | 2 wicket = all out
+  // Sab data alag super_over_* tables me jata hai.
+  // =====================================================================
+  const getSoStats = inningsId => {
+    const balls = soDeliveries.filter(ball => ball.innings_id === inningsId)
+    const legal = balls.filter(ball => ball.is_legal_ball).length
+
+    return {
+      balls,
+      runs: balls.reduce(
+        (sum, ball) => sum + Number(ball.runs_scored || 0) + Number(ball.extra_runs || 0), 0
+      ),
+      wickets: balls.filter(ball => ball.is_wicket).length,
+      extras: balls.reduce((sum, ball) => sum + Number(ball.extra_runs || 0), 0),
+      legalBalls: legal,
+      overs: `${Math.floor(legal / 6)}.${legal % 6}`
+    }
+  }
+
+  const getSoBatterLine = (balls, playerId) => {
+    const own = balls.filter(ball => ball.striker_id === playerId)
+    const runs = own.reduce((sum, ball) => sum + Number(ball.runs_scored || 0), 0)
+    const faced = own.filter(ball =>
+      !['wide', 'no ball', 'noball'].includes(String(ball.extra_type || '').toLowerCase())
+    ).length
+    return { runs, faced }
+  }
+
+  // Super Over me kaun pehle batting karega aur kaun bowling
+  const getSoInningsTeams = () => {
+    if (!soLatestRound) return null
+
+    if (soRoundInnings.length === 1) {
+      const first = soRoundInnings[0]
+      return { batting: first.bowling_team_id, bowling: first.batting_team_id }
+    }
+
+    let batting = null
+
+    if (soLatestRound.round_number === 1) {
+      // Main match me jisne 2nd batting ki thi, wo Super Over me pehle batting karegi
+      batting = inningsList.find(item => Number(item.innings_number) === 2)?.batting_team_id
+    } else {
+      // Next round me order ulta
+      const previousRound = soRounds[soRounds.length - 2]
+      const previousFirst = soInnings.find(
+        item => item.round_id === previousRound?.id && item.innings_number === 1
+      )
+      batting = previousFirst?.bowling_team_id
+    }
+
+    batting = batting || soLatestRound.team1_id
+    const bowling = batting === soLatestRound.team1_id
+      ? soLatestRound.team2_id
+      : soLatestRound.team1_id
+
+    return { batting, bowling }
+  }
+
+  const startSuperOverRound = async () => {
+    if (!matchData || soSaving) return
+
+    setSoSaving(true)
+    setSoMessage('Starting Super Over...')
+
+    const { data, error } = await supabase.rpc('admin_start_super_over', {
+      p_token: adminToken,
+      p_match_id: selectedMatch
+    })
+
+    if (error) {
+      setSoMessage(`Could not start Super Over: ${error.message}`)
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status === 'unauthorized') {
+      handleLogout()
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success' && data?.status !== 'round_in_progress') {
+      setSoMessage(`Could not start Super Over: ${data?.status || 'Unknown error'}`)
+      setSoSaving(false)
+      return
+    }
+
+    await loadSuperOver(selectedMatch, true)
+    setSoMessage('Super Over started! Ab first Super Over innings start karo.')
+    setSoSaving(false)
+  }
+
+  // Ab koi player pehle se select nahi karna padta: dono teams ke saare players available rehte hain.
+  const startSuperOverInnings = async () => {
+    if (!soLatestRound || soSaving) return
+
+    const teamsForInnings = getSoInningsTeams()
+
+    if (!teamsForInnings) {
+      setSoMessage('Super Over round not found.')
+      return
+    }
+
+    const battingList = teamPlayers(teamsForInnings.batting)
+    const bowlingList = teamPlayers(teamsForInnings.bowling)
+
+    if (battingList.length < 2 || bowlingList.length < 1) {
+      setSoMessage('Players must be registered for both teams first.')
+      return
+    }
+
+    const inningsNumber = soRoundInnings.length + 1
+
+    setSoSaving(true)
+    setSoMessage('Starting Super Over innings...')
+
+    const { data, error } = await supabase.rpc('admin_start_super_over_innings', {
+      p_token: adminToken,
+      p_round_id: soLatestRound.id,
+      p_innings_number: inningsNumber,
+      p_batting_team_id: teamsForInnings.batting,
+      p_bowling_team_id: teamsForInnings.bowling,
+      // Saare batting team players; bowler baad me dropdown se select hoga
+      p_batter_ids: battingList.map(p => p.id),
+      p_bowler_id: bowlingList[0].id
+    })
+
+    if (error) {
+      setSoMessage(error.message)
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status === 'unauthorized') {
+      handleLogout()
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success') {
+      setSoMessage(data?.status || 'Could not start Super Over innings.')
+      setSoSaving(false)
+      return
+    }
+
+    await loadSuperOver(selectedMatch, true)
+
+    // Default: batting order ke pehle 2 players striker / non-striker, bowler khud select karo
+    setSoStriker(battingList[0]?.id || '')
+    setSoNonStriker(battingList[1]?.id || '')
+    setSoBowler('')
+    setSoEditingBall(null)
+
+    setSoMessage(
+      inningsNumber === 2
+        ? `Second Super Over innings started! ${teamName(teamsForInnings.batting)} need ${data.target_runs} runs to win. Bowler select karo.`
+        : 'First Super Over innings started! Bowler select karo.'
+    )
+    setSoSaving(false)
+  }
+
+  // Super Over result nikalo; winner mile to match Completed + points table update
+  const finishSuperOverRound = async (roundId) => {
+    setSoMessage('Calculating Super Over result...')
+
+    const { data, error } = await supabase.rpc('admin_finish_super_over_round', {
+      p_token: adminToken,
+      p_round_id: roundId
+    })
+
+    if (error) {
+      setSoMessage(`Could not finish Super Over: ${error.message}`)
+      return
+    }
+
+    if (data?.status === 'unauthorized') {
+      handleLogout()
+      return
+    }
+
+    if (data?.status !== 'success' && data?.status !== 'already_finished') {
+      setSoMessage(`Could not finish Super Over: ${data?.status || 'Unknown error'}`)
+      return
+    }
+
+    await loadSuperOver(selectedMatch)
+
+    const { data: updatedMatches } = await supabase
+      .from('matches').select('*').order('match_number')
+    if (updatedMatches) setMatches(updatedMatches)
+
+    await loadMatchResult(selectedMatch)
+
+    if (data?.tied) {
+      setSoMessage('Super Over tied! Select how to decide the match.')
+    } else {
+      setSoMessage(`Super Over completed! Winner: ${teamName(data?.winner_team_id)}. Points table updated.`)
+    }
+  }
+
+  const finishSuperOverManually = async () => {
+    if (!soLatestRound || soSaving) return
+    setSoSaving(true)
+    await finishSuperOverRound(soLatestRound.id)
+    setSoSaving(false)
+  }
+
+  const decideSuperOverTie = async () => {
+    if (!soLatestRound || soSaving) return
+
+    setSoSaving(true)
+    setSoMessage('Saving decision...')
+
+    const { data, error } = await supabase.rpc('admin_decide_super_over_tie', {
+      p_token: adminToken,
+      p_round_id: soLatestRound.id,
+      p_decision: soTieChoice
+    })
+
+    if (error) {
+      setSoMessage(`Could not save decision: ${error.message}`)
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status === 'unauthorized') {
+      handleLogout()
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success') {
+      setSoMessage(`Could not save decision: ${data?.status || 'Unknown error'}`)
+      setSoSaving(false)
+      return
+    }
+
+    await loadSuperOver(selectedMatch)
+
+    if (data.match_completed) {
+      const { data: updatedMatches } = await supabase
+        .from('matches').select('*').order('match_number')
+      if (updatedMatches) setMatches(updatedMatches)
+      await loadMatchResult(selectedMatch)
+      setSoMessage('Match tied - 1 point each. Points table updated.')
+    } else {
+      setSoMessage('Another Super Over selected. Press START NEXT SUPER OVER.')
+    }
+
+    setSoSaving(false)
+  }
+
+  // Super Over me batter select karte waqt "previously OUT" player par confirm poocho
+  const soSelectBatter = (role, playerId) => {
+    if (playerId && soLiveInnings) {
+      const outIds = soDeliveries
+        .filter(ball => ball.innings_id === soLiveInnings.id && ball.is_wicket && getDismissedId(ball))
+        .map(getDismissedId)
+
+      if (outIds.includes(playerId)) {
+        const player = players.find(p => p.id === playerId)
+        const confirmed = window.confirm(
+          `${player?.name || 'This player'} was previously given OUT. Has the umpire overturned the decision, allowing this player to bat again?`
+        )
+        if (!confirmed) return
+      }
+    }
+
+    if (role === 'striker') setSoStriker(playerId)
+    else setSoNonStriker(playerId)
+  }
+
+  // SUPER OVER BALL RECORD (normal match ke saare buttons ke saath)
+  const recordSuperOverBall = async (type, outPlayerId = null) => {
+    if (!soLiveInnings || soSaving) return
+
+    if (!soStriker || !soNonStriker || !soBowler) {
+      setSoMessage('Select striker, non-striker and bowler first.')
+      return
+    }
+
+    if (soStriker === soNonStriker) {
+      setSoMessage('Striker and non-striker must be different.')
+      return
+    }
+
+    let runs = 0
+    let extraType = null
+    let extraRuns = 0
+    let isWicket = false
+    let selectedWicketType = null
+    let dismissedId = null
+
+    if (['0', '1', '2', '3', '4', '6'].includes(type)) {
+      runs = Number(type)
+    } else if (type === 'WD') {
+      extraType = 'Wide'
+      extraRuns = 1
+    } else if (type === 'NB' || /^NB[1-6]$/.test(type)) {
+      // NB = 1 no-ball extra; NB1-NB6 add batter runs on top of that extra.
+      extraType = 'No Ball'
+      extraRuns = 1
+      runs = type === 'NB' ? 0 : Number(type.slice(2))
+    } else if (type === 'D1' || type === 'D2') {
+      // Team declared runs: batter score nahi badhega (Bye extra type se save hota hai).
+      extraType = 'Bye'
+      extraRuns = type === 'D1' ? 1 : 2
+    } else if (type === 'BD1' || type === 'BD2') {
+      // Batter Declared: runs batter ke score aur team total me jayenge, strike change nahi hogi.
+      runs = type === 'BD1' ? 1 : 2
+    } else if (type === 'W') {
+      isWicket = true
+      selectedWicketType = soWicketType
+      dismissedId = outPlayerId === soNonStriker ? soNonStriker : soStriker
+    }
+
+    setSoSaving(true)
+    setSoMessage('Saving delivery...')
+
+    const { data, error } = await supabase.rpc('admin_record_super_over_delivery', {
+      p_token: adminToken,
+      p_innings_id: soLiveInnings.id,
+      p_striker_id: soStriker,
+      p_non_striker_id: soNonStriker,
+      p_bowler_id: soBowler,
+      p_runs_scored: runs,
+      p_extra_type: extraType,
+      p_extra_runs: extraRuns,
+      p_is_wicket: isWicket,
+      p_wicket_type: selectedWicketType,
+      p_commentary: type === 'W' ? `Wicket - ${soWicketType}` : type,
+      p_dismissed_player_id: dismissedId
+    })
+
+    if (error) {
+      setSoMessage(error.message)
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status === 'unauthorized') {
+      setSoMessage('Admin session expired. Login again.')
+      handleLogout()
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success') {
+      setSoMessage(data?.status || 'Could not save delivery.')
+      setSoSaving(false)
+      return
+    }
+
+    const [ballResult, inningsResult] = await Promise.all([
+      supabase.from('super_over_deliveries')
+        .select('*')
+        .eq('innings_id', soLiveInnings.id)
+        .order('created_at'),
+      supabase.from('super_over_innings')
+        .select('*')
+        .eq('id', soLiveInnings.id)
+        .single()
+    ])
+
+    if (ballResult.error || inningsResult.error) {
+      setSoMessage(ballResult.error?.message || inningsResult.error?.message)
+      setSoSaving(false)
+      return
+    }
+
+    const newBalls = ballResult.data || []
+    const updatedInnings = inningsResult.data
+
+    setSoDeliveries(previous => [
+      ...previous.filter(ball => ball.innings_id !== soLiveInnings.id),
+      ...newBalls
+    ])
+    setSoInnings(previous =>
+      previous.map(item => item.id === updatedInnings.id ? updatedInnings : item)
+    )
+
+    let nextStriker = soStriker
+    let nextNonStriker = soNonStriker
+
+    if (isWicket) {
+      const outIds = [
+        ...new Set(
+          newBalls
+            .filter(ball => ball.is_wicket && getDismissedId(ball))
+            .map(getDismissedId)
+        )
+      ]
+
+      // Batting team ke saare players (batting order me) se agla batter chuno
+      const orderedPlayers = teamPlayers(soLiveInnings.batting_team_id)
+
+      // Out hone wale ka crease khali; doosra batter jagah par
+      const survivorId = dismissedId === soStriker ? soNonStriker : soStriker
+
+      const dismissedIndex = orderedPlayers.findIndex(player => player.id === dismissedId)
+
+      const candidates = dismissedIndex >= 0
+        ? [
+            ...orderedPlayers.slice(dismissedIndex + 1),
+            ...orderedPlayers.slice(0, dismissedIndex)
+          ]
+        : orderedPlayers
+
+      const newBatterId = candidates.find(
+        player => !outIds.includes(player.id) && player.id !== survivorId
+      )?.id || ''
+
+      if (dismissedId === soStriker) {
+        nextStriker = newBatterId
+        nextNonStriker = survivorId
+      } else {
+        nextStriker = survivorId
+        nextNonStriker = newBatterId
+      }
+    } else {
+      // D1 / D2 aur BD1 / BD2 par strike change nahi hoti.
+      const isDeclaredRuns = ['D1', 'D2', 'BD1', 'BD2'].includes(type)
+      const crossingRuns = isDeclaredRuns ? 0 : runs +
+        (extraType === 'Bye' || extraType === 'Leg Bye' ? extraRuns : 0)
+
+      if (crossingRuns % 2 === 1) {
+        nextStriker = soNonStriker
+        nextNonStriker = soStriker
+      }
+    }
+
+    if (updatedInnings.status === 'Completed') {
+      setSoStriker('')
+      setSoNonStriker('')
+      setSoBowler('')
+
+      if (updatedInnings.innings_number === 1) {
+        setSoMessage('First Super Over innings completed! Start the second innings.')
+      } else {
+        await finishSuperOverRound(updatedInnings.round_id)
+      }
+    } else {
+      setSoStriker(nextStriker)
+      setSoNonStriker(nextNonStriker)
+      setSoMessage(isWicket ? 'Wicket saved! Next batter selected automatically.' : 'Ball saved successfully!')
+    }
+
+    setSoSaving(false)
+  }
+
+  const handleSoBallButton = (value) => {
+    if (value === 'W' && soWicketType === 'Run Out') {
+      if (!soStriker || !soNonStriker || !soBowler) {
+        setSoMessage('Select striker, non-striker and bowler first.')
+        return
+      }
+      setSoRunOutPicker(true)
+      return
+    }
+
+    setSoRunOutPicker(false)
+    recordSuperOverBall(value)
+  }
+
+  const confirmSoRunOut = async (outPlayerId) => {
+    setSoRunOutPicker(false)
+    await recordSuperOverBall('W', outPlayerId)
+  }
+
+  // SUPER OVER RESTART: sirf is match ka Super Over data clear hota hai (normal innings / deliveries safe)
+  const restartSuperOver = async () => {
+    if (!matchData || soRounds.length === 0 || soSaving) return
+
+    const confirmed = window.confirm(
+      `Restart Super Over for Match ${matchData.match_number}? All Super Over rounds, innings and deliveries of this match will be cleared and the match will return to "Super Over required". Normal match scoring will not be affected.`
+    )
+    if (!confirmed) return
+
+    const wasCompleted = matchData.status === 'Completed' || Boolean(matchResult?.winner_team_id)
+
+    setSoSaving(true)
+    setSoMessage('RESTART SUPER OVER IN PROGRESS...')
+
+    const { data, error } = await supabase.rpc('admin_restart_super_over', {
+      p_token: adminToken,
+      p_match_id: selectedMatch
+    })
+
+    if (error) {
+      setSoMessage(`Could not restart Super Over: ${error.message}`)
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status === 'unauthorized') {
+      handleLogout()
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success') {
+      setSoMessage(`Could not restart Super Over: ${data?.status || 'Unknown error'}`)
+      setSoSaving(false)
+      return
+    }
+
+    setSoStriker('')
+    setSoNonStriker('')
+    setSoBowler('')
+    setSoRunOutPicker(false)
+    setSoEditingBall(null)
+    setSoEditMessage('')
+
+    await loadSuperOver(selectedMatch)
+
+    const { data: updatedMatches } = await supabase
+      .from('matches').select('*').order('match_number')
+    if (updatedMatches) setMatches(updatedMatches)
+
+    await loadMatchResult(selectedMatch)
+
+    // Match pehle Super Over se complete ho chuka tha to points table dobara calculate karo
+    if (wasCompleted) {
+      const { data: pointsData, error: pointsError } = await supabase.rpc(
+        'admin_recalculate_points_table', { p_token: adminToken }
+      )
+
+      if (pointsError || pointsData?.status !== 'success') {
+        setSoMessage(`Super Over restarted, but points table update failed: ${pointsError?.message || pointsData?.status || 'Unknown error'}`)
+        setSoSaving(false)
+        return
+      }
+    }
+
+    setSoMessage('Super Over restarted. Press START SUPER OVER to begin again.')
+    setSoSaving(false)
+  }
+
+  // SUPER OVER EDIT BALL
+  const startSoEditBall = ball => {
+    setSoEditingBall(ball)
+    setSoEditRuns(String(ball.runs_scored || 0))
+    setSoEditExtraType(ball.extra_type || '')
+    setSoEditExtraRuns(String(ball.extra_runs || 0))
+    setSoEditIsWicket(Boolean(ball.is_wicket))
+    setSoEditWicketType(ball.wicket_type || 'Bowled')
+    setSoEditMessage('')
+  }
+
+  const cancelSoEditBall = () => {
+    setSoEditingBall(null)
+    setSoEditMessage('')
+  }
+
+  const saveSoEditedBall = async () => {
+    if (!soEditingBall || soSaving) return
+
+    const runs = Number(soEditRuns)
+    const extraRuns = Number(soEditExtraRuns)
+
+    if (!Number.isInteger(runs) || !Number.isInteger(extraRuns) ||
+      runs < 0 || extraRuns < 0) {
+      setSoEditMessage('Runs must be zero or a positive whole number.')
+      return
+    }
+
+    if (['Wide', 'No Ball'].includes(soEditExtraType) && extraRuns < 1) {
+      setSoEditMessage('Wide and No Ball must have at least 1 extra run.')
+      return
+    }
+
+    setSoSaving(true)
+    setSoEditMessage('Updating ball...')
+
+    const commentary = soEditIsWicket
+      ? `Wicket - ${soEditWicketType}`
+      : soEditExtraType ? `${soEditExtraType}` : String(runs)
+
+    const { data, error } = await supabase.rpc('admin_edit_super_over_delivery', {
+      p_token: adminToken,
+      p_delivery_id: soEditingBall.id,
+      p_runs_scored: runs,
+      p_extra_type: soEditExtraType || null,
+      p_extra_runs: extraRuns,
+      p_is_wicket: soEditIsWicket,
+      p_wicket_type: soEditIsWicket ? soEditWicketType : null,
+      p_commentary: commentary
+    })
+
+    if (error) {
+      setSoEditMessage(error.message)
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status === 'unauthorized') {
+      setSoEditMessage('Admin session expired. Login again.')
+      handleLogout()
+      setSoSaving(false)
+      return
+    }
+
+    if (data?.status !== 'success') {
+      setSoEditMessage(data?.status || 'Could not update ball.')
+      setSoSaving(false)
+      return
+    }
+
+    await loadSuperOver(selectedMatch)
+
+    setSoEditingBall(null)
+    setSoEditMessage('')
+    setSoMessage('Super Over ball updated successfully!')
+    setSoSaving(false)
+  }
+
   // EDIT BALL
   const startEditBall = ball => {
     setEditingBall(ball)
@@ -1502,6 +2248,28 @@ function Admin() {
 
     return () => clearTimeout(timer)
   }, [adminToken, currentInnings?.id, currentInnings?.status, striker, nonStriker, bowler])
+
+  // Super Over ke selected players ko bhi DB me save karo (public live score ke liye)
+  useEffect(() => {
+    if (!adminToken || !soLiveInnings) return
+    if (!soStriker && !soNonStriker && !soBowler) return
+    if (soStriker && soStriker === soNonStriker) return
+
+    const timer = setTimeout(async () => {
+      const { data, error } = await supabase.rpc('admin_set_super_over_current_players', {
+        p_token: adminToken,
+        p_innings_id: soLiveInnings.id,
+        p_striker_id: soStriker || null,
+        p_non_striker_id: soNonStriker || null,
+        p_bowler_id: soBowler || null
+      })
+
+      if (error) console.error('Super Over current players save error:', error.message)
+      else if (data?.status !== 'success') console.warn('Super Over current players not saved:', data?.status)
+    }, 300)
+
+    return () => clearTimeout(timer)
+  }, [adminToken, soLiveInnings?.id, soStriker, soNonStriker, soBowler])
 
   useEffect(() => {
     const existingMatchAward = playerAwards.find(
@@ -1732,6 +2500,61 @@ function Admin() {
 
   const matchCompleted = matchData?.status === 'Completed' ||
     (matchResult && !matchResult.is_tied && matchResult.winner_team_id)
+
+  // SUPER OVER DISPLAY VALUES
+  const superOverSelected = Boolean(
+    matchResult?.is_tied &&
+    matchResult?.tie_decision === 'Super Over' &&
+    !matchResult?.winner_team_id
+  )
+  const showSuperOver = superOverSelected || soRounds.length > 0
+  const soRoundActive = Boolean(
+    soLatestRound && ['Not Started', 'Live'].includes(soLatestRound.status)
+  )
+  const soNeedsStart = !soRoundActive && (
+    soRounds.length === 0
+      ? superOverSelected
+      : soLatestRound.status === 'Tied' && soLatestRound.tie_decision === 'Another Super Over'
+  )
+  const soNeedsTieDecision = Boolean(
+    soLatestRound && soLatestRound.status === 'Tied' && !soLatestRound.tie_decision
+  )
+  const soNeedsInnings = soRoundActive && !soLiveInnings && soRoundInnings.length < 2
+  const soNeedsFinish = soRoundActive && !soLiveInnings && soRoundInnings.length === 2 &&
+    soRoundInnings.every(item => item.status === 'Completed')
+  const soTeams = soNeedsInnings ? getSoInningsTeams() : null
+  const soLiveStats = soLiveInnings ? getSoStats(soLiveInnings.id) : null
+
+  // Super Over me batting aur bowling team ke SAARE players
+  const soBatterPlayers = soLiveInnings ? teamPlayers(soLiveInnings.batting_team_id) : []
+  const soBowlingPlayers = soLiveInnings ? teamPlayers(soLiveInnings.bowling_team_id) : []
+
+  const soDismissedIds = soLiveStats
+    ? [
+        ...new Set(
+          soLiveStats.balls
+            .filter(ball => ball.is_wicket && getDismissedId(ball))
+            .map(getDismissedId)
+        )
+      ]
+    : []
+  const soBallsLeft = soLiveStats ? Math.max(0, 6 - soLiveStats.legalBalls) : 0
+  const soTargetReached = Boolean(
+    soLiveInnings && soLiveInnings.innings_number === 2 &&
+    soLiveInnings.target_runs && soLiveStats.runs >= soLiveInnings.target_runs
+  )
+  const soSortedInnings = [...soInnings].sort((a, b) => {
+    const roundA = soRounds.find(round => round.id === a.round_id)?.round_number || 0
+    const roundB = soRounds.find(round => round.id === b.round_id)?.round_number || 0
+    return roundA - roundB || a.innings_number - b.innings_number
+  })
+
+  // Super Over ball history (latest round) - edit ke liye
+  const soHistoryRows = soRoundInnings.flatMap(item =>
+    soDeliveries
+      .filter(ball => ball.innings_id === item.id)
+      .map((ball, index) => ({ ...ball, inningsNumber: item.innings_number, displayNumber: index + 1 }))
+  )
 
   // Man of the Match candidates: winner team first, then performance points.
   // One wicket is weighted as 20 points so a major bowling performance
@@ -2409,7 +3232,7 @@ function Admin() {
                     </div>
                   )}
 
-                  {tiePending && (
+                  {tiePending && soRounds.length === 0 && (
                     <div style={{
                       padding: 16, marginTop: 16, borderRadius: 10,
                       background: '#fff7ed', border: '1px solid #f59e0b'
@@ -2425,8 +3248,461 @@ function Admin() {
                         {resultSaving ? 'SAVING...' : 'SAVE TIE DECISION'}
                       </button>
                       {matchResult?.tie_decision === 'Super Over' && (
-                        <p style={{ marginTop: 12 }}>Super Over selected. Match is waiting for Super Over scoring.</p>
+                        <p style={{ marginTop: 12 }}>Super Over selected. Press START SUPER OVER below to begin.</p>
                       )}
+                    </div>
+                  )}
+
+                  {/* SUPER OVER: 1 over | saare players available | 2 wickets = all out */}
+                  {showSuperOver && (
+                    <div style={{
+                      padding: 16, marginTop: 16, borderRadius: 10,
+                      background: '#fffbeb', border: '2px solid #f59e0b'
+                    }}>
+                      <h3 style={{ margin: '0 0 4px', color: '#92400e' }}>
+                        ⚡ SUPER OVER{soLatestRound ? ` - Round ${soLatestRound.round_number}` : ''}
+                      </h3>
+                      <p style={{ margin: '0 0 12px', fontSize: 13, color: '#78350f' }}>
+                        1 over | {SO_MAX_WICKETS} wickets = all out | saare players available
+                      </p>
+
+                      {soRounds.length > 0 && (
+                        <button
+                          type="button"
+                          className="admin-button"
+                          onClick={restartSuperOver}
+                          disabled={soSaving}
+                          style={{ background: '#d97706', marginBottom: 12 }}
+                        >
+                          {soSaving ? 'PLEASE WAIT...' : '↻ RESTART SUPER OVER'}
+                        </button>
+                      )}
+
+                      {soSortedInnings.length > 0 && (
+                        <div style={{ marginBottom: 12 }}>
+                          {soSortedInnings.map(item => {
+                            const itemStats = getSoStats(item.id)
+                            const roundNumber = soRounds.find(round => round.id === item.round_id)?.round_number
+                            return (
+                              <div key={item.id} style={{
+                                padding: '8px 10px', marginBottom: 6, borderRadius: 8,
+                                background: '#ffffff', border: '1px solid #fde68a', fontSize: 13
+                              }}>
+                                Round {roundNumber} | {item.innings_number === 1 ? '1st' : '2nd'} innings:{' '}
+                                <strong>{teamName(item.batting_team_id)}</strong>{' '}
+                                <strong>{itemStats.runs}/{itemStats.wickets}</strong>{' '}
+                                ({itemStats.overs}/1 ov)
+                                {item.status === 'Live' ? ' - LIVE' : ''}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      {soLatestRound?.status === 'Completed' && soLatestRound.winner_team_id && (
+                        <p style={{ margin: '0 0 12px', fontWeight: 700, color: '#166534' }}>
+                          Super Over Winner: {teamName(soLatestRound.winner_team_id)}
+                        </p>
+                      )}
+
+                      {soNeedsStart && (
+                        <button className="admin-button" onClick={startSuperOverRound} disabled={soSaving}>
+                          {soSaving ? 'STARTING...' : soRounds.length === 0 ? 'START SUPER OVER' : 'START NEXT SUPER OVER'}
+                        </button>
+                      )}
+
+                      {soNeedsTieDecision && (
+                        <div style={{ padding: 12, borderRadius: 8, background: '#ffffff', border: '1px solid #fde68a' }}>
+                          <h4 style={{ margin: '0 0 6px', color: '#92400e' }}>Super Over Tied!</h4>
+                          <label>Tie Decision</label>
+                          <select value={soTieChoice} onChange={e => setSoTieChoice(e.target.value)} disabled={soSaving}>
+                            <option value="Another Super Over">Another Super Over</option>
+                            <option value="1 Point Each">1 Point Each</option>
+                          </select>
+                          <button className="admin-button" onClick={decideSuperOverTie} disabled={soSaving}>
+                            {soSaving ? 'SAVING...' : 'SAVE DECISION'}
+                          </button>
+                        </div>
+                      )}
+
+                      {soNeedsFinish && (
+                        <button className="admin-button" onClick={finishSuperOverManually} disabled={soSaving}>
+                          {soSaving ? 'CALCULATING...' : 'CALCULATE SUPER OVER RESULT'}
+                        </button>
+                      )}
+
+                      {/* Ab players pehle select nahi karne: sidhe innings start karo */}
+                      {soNeedsInnings && soTeams && (
+                        <div style={{ padding: 12, borderRadius: 8, background: '#ffffff', border: '1px solid #fde68a' }}>
+                          <h4 style={{ margin: '0 0 6px', color: '#92400e' }}>
+                            Start {soRoundInnings.length === 0 ? 'First' : 'Second'} Super Over Innings
+                          </h4>
+                          <p style={{ margin: '0 0 6px', fontSize: 13 }}>
+                            Batting: <strong>{teamName(soTeams.batting)}</strong> | Bowling: <strong>{teamName(soTeams.bowling)}</strong>
+                          </p>
+                          {soRoundInnings.length === 1 && (
+                            <p style={{ margin: '0 0 6px', fontSize: 13 }}>
+                              Target: <strong>{getSoStats(soRoundInnings[0].id).runs + 1}</strong>
+                            </p>
+                          )}
+                          <p style={{ margin: '0 0 10px', fontSize: 12, color: '#78350f' }}>
+                            Dono teams ke saare players batter / bowler ke liye available honge. Innings start hone ke baad striker, non-striker aur bowler select karo.
+                          </p>
+
+                          <button className="admin-button" onClick={startSuperOverInnings} disabled={soSaving}>
+                            {soSaving ? 'STARTING...' : `START ${soRoundInnings.length === 0 ? 'FIRST' : 'SECOND'} SUPER OVER INNINGS`}
+                          </button>
+                        </div>
+                      )}
+
+                      {soLiveInnings && soLiveStats && (
+                        <>
+                          <div style={{
+                            background: 'linear-gradient(145deg, #15324f, #1f4d73)',
+                            color: '#ffffff', borderRadius: 12, padding: 14, margin: '8px 0 14px'
+                          }}>
+                            <div style={{
+                              display: 'flex', justifyContent: 'space-between',
+                              alignItems: 'flex-start', gap: 12, flexWrap: 'wrap',
+                              paddingBottom: 10, borderBottom: '1px solid rgba(203, 213, 225, 0.22)'
+                            }}>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <span style={{
+                                  display: 'inline-block', padding: '3px 12px', borderRadius: 20,
+                                  fontSize: 10, fontWeight: 900, background: '#fef3c7', color: '#92400e'
+                                }}>
+                                  ⚡ SUPER OVER LIVE
+                                </span>
+                                <div style={{ fontSize: 20, fontWeight: 800, marginTop: 6, overflowWrap: 'anywhere' }}>
+                                  {teamName(soLiveInnings.batting_team_id)}
+                                </div>
+                                <div style={{ fontSize: 13, fontWeight: 600, color: '#bfdbfe', marginTop: 2 }}>
+                                  {soLiveInnings.innings_number === 1 ? '1st Innings' : '2nd Innings'}
+                                </div>
+                                {soLiveInnings.target_runs && (
+                                  <div style={{ fontSize: 12, fontWeight: 700, color: '#bfdbfe', marginTop: 2 }}>
+                                    Target: {soLiveInnings.target_runs}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                                <div style={{ fontSize: 34, lineHeight: 1.1, fontWeight: 800 }}>
+                                  {soLiveStats.runs}/{soLiveStats.wickets}
+                                </div>
+                                <div style={{ fontSize: 14, fontWeight: 700, color: '#dbeafe', marginTop: 3 }}>
+                                  ({soLiveStats.overs}/1 ov)
+                                </div>
+                                <div style={{ fontSize: 12, fontWeight: 600, color: '#bfdbfe', marginTop: 4 }}>
+                                  Extras: {soLiveStats.extras} | RR: {soLiveStats.legalBalls > 0 ? (soLiveStats.runs * 6 / soLiveStats.legalBalls).toFixed(2) : '0.00'}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div style={{ marginTop: 10 }}>
+                              {[
+                                { id: soStriker, isStriker: true },
+                                { id: soNonStriker, isStriker: false }
+                              ].filter(item => item.id).map(item => {
+                                const batterPlayer = players.find(p => p.id === item.id)
+                                const line = getSoBatterLine(soLiveStats.balls, item.id)
+                                return (
+                                  <div key={item.id} style={{
+                                    display: 'flex', justifyContent: 'space-between', gap: 10,
+                                    padding: '7px 10px', marginBottom: 4, borderRadius: 8,
+                                    background: item.isStriker ? 'rgba(134, 239, 172, 0.18)' : 'transparent',
+                                    color: item.isStriker ? '#86efac' : '#f1f5f9',
+                                    fontWeight: item.isStriker ? 800 : 600, fontSize: 15
+                                  }}>
+                                    <span>{batterPlayer?.name || 'Player'}{item.isStriker ? ' 🏏' : ''}</span>
+                                    <strong>{line.runs} ({line.faced})</strong>
+                                  </div>
+                                )
+                              })}
+                            </div>
+
+                            {soBowler && (
+                              <div style={{ marginTop: 6, textAlign: 'center', color: '#cbd5e1', fontSize: 14 }}>
+                                Bowler: <strong style={{ color: '#ffffff' }}>{players.find(p => p.id === soBowler)?.name || 'Player'}</strong>
+                              </div>
+                            )}
+
+                            {soLiveInnings.innings_number === 2 && soLiveInnings.target_runs && (
+                              <div style={{ marginTop: 8, textAlign: 'center', color: '#86efac', fontSize: 15, fontWeight: 800 }}>
+                                {!soTargetReached
+                                  ? `${Math.max(0, soLiveInnings.target_runs - soLiveStats.runs)} ${Math.max(0, soLiveInnings.target_runs - soLiveStats.runs) === 1 ? 'run' : 'runs'} needed in ${soBallsLeft} ${soBallsLeft === 1 ? 'ball' : 'balls'}`
+                                  : 'TARGET ACHIEVED!'}
+                              </div>
+                            )}
+
+                            <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid rgba(203, 213, 225, 0.22)' }}>
+                              <div style={{ fontSize: 12, fontWeight: 900, marginBottom: 8 }}>BALLS</div>
+                              <div className="public-ball-list">
+                                {soLiveStats.balls.map((ball, index) => (
+                                  <div
+                                    key={ball.id || index}
+                                    className={`public-ball ${ball.is_wicket ? 'wicket' : ball.extra_type ? 'extra' : (Number(ball.runs_scored) === 4 || Number(ball.runs_scored) === 6) ? 'boundary' : ''}`}
+                                    title={ball.commentary || ''}
+                                  >
+                                    {getBallLabel(ball)}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* PLAYER SELECTIONS: batting / bowling team ke SAARE players */}
+                          <div className="player-selection-grid">
+                            <div className="player-selection-field">
+                              <label className="player-role-label striker-role-label">🏏 STRIKER</label>
+                              <select
+                                value={soStriker}
+                                onChange={e => soSelectBatter('striker', e.target.value)}
+                                className="player-role-select striker-role-select"
+                              >
+                                <option value="">Select Striker</option>
+                                {soBatterPlayers.map(p => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} {p.jersey_number ? `(#${p.jersey_number})` : ''}
+                                    {soDismissedIds.includes(p.id) ? ' (Previously OUT)' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="player-selection-field">
+                              <label className="player-role-label non-striker-role-label">👤 NON-STRIKER</label>
+                              <select
+                                value={soNonStriker}
+                                onChange={e => soSelectBatter('nonStriker', e.target.value)}
+                                className="player-role-select non-striker-role-select"
+                              >
+                                <option value="">Select Non-Striker</option>
+                                {soBatterPlayers.map(p => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} {p.jersey_number ? `(#${p.jersey_number})` : ''}
+                                    {soDismissedIds.includes(p.id) ? ' (Previously OUT)' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="player-selection-field">
+                              <label className="player-role-label bowler-role-label">🎯 BOWLER</label>
+                              <select
+                                value={soBowler}
+                                onChange={e => setSoBowler(e.target.value)}
+                                className="player-role-select bowler-role-select"
+                              >
+                                <option value="">Select Bowler</option>
+                                {soBowlingPlayers.map(p => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} {p.jersey_number ? `(#${p.jersey_number})` : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="player-selection-field">
+                              <label className="player-role-label wicket-role-label">⚡ WICKET TYPE</label>
+                              <select
+                                value={soWicketType}
+                                onChange={e => {
+                                  setSoWicketType(e.target.value)
+                                  setSoRunOutPicker(false)
+                                }}
+                                className="player-role-select wicket-role-select"
+                              >
+                                {[
+                                  'Bowled', 'Caught', 'LBW', 'Run Out',
+                                  'Stumped', 'Hit Wicket', 'Retired Out'
+                                ].map(type => <option key={type} value={type}>{type}</option>)}
+                              </select>
+                            </div>
+                          </div>
+
+                          <h3 style={{ marginTop: 18, marginBottom: 10, fontSize: 18, color: '#10243a' }}>
+                            Update Ball (Super Over)
+                          </h3>
+
+                          <div style={{
+                            display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10
+                          }}>
+                            {['0', '1', '2', '3', '4', '6', 'W', 'WD', 'NB', 'NB1', 'NB2', 'NB3', 'NB4', 'NB6', 'D1', 'D2', 'BD1', 'BD2'].map(value => (
+                              <button
+                                key={value}
+                                className="admin-button"
+                                disabled={
+                                  soSaving || soTargetReached ||
+                                  soLiveInnings.status !== 'Live' ||
+                                  soLiveStats.legalBalls >= 6 ||
+                                  soLiveStats.wickets >= SO_MAX_WICKETS
+                                }
+                                onClick={() => handleSoBallButton(value)}
+                                style={{
+                                  minHeight: 48, fontSize: 19, borderRadius: 9,
+                                  background: value === 'W' ? '#dc2626'
+                                    : value === 'WD' || value.startsWith('NB') ? '#d97706'
+                                    : undefined
+                                }}
+                              >
+                                {value}
+                              </button>
+                            ))}
+                          </div>
+
+                          {soRunOutPicker && (
+                            <div style={{
+                              marginTop: 14, padding: 14, borderRadius: 10,
+                              background: '#fff7ed', border: '2px solid #f59e0b'
+                            }}>
+                              <h4 style={{ margin: '0 0 10px', color: '#92400e' }}>
+                                🏃 Run Out: kaun out hua?
+                              </h4>
+
+                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                                <button
+                                  type="button"
+                                  className="admin-button"
+                                  disabled={soSaving}
+                                  onClick={() => confirmSoRunOut(soStriker)}
+                                  style={{ background: '#dc2626', minHeight: 56 }}
+                                >
+                                  {players.find(p => p.id === soStriker)?.name || 'Striker'}
+                                  <br />
+                                  <small>(Striker) OUT</small>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  className="admin-button"
+                                  disabled={soSaving}
+                                  onClick={() => confirmSoRunOut(soNonStriker)}
+                                  style={{ background: '#dc2626', minHeight: 56 }}
+                                >
+                                  {players.find(p => p.id === soNonStriker)?.name || 'Non-Striker'}
+                                  <br />
+                                  <small>(Non-Striker) OUT</small>
+                                </button>
+                              </div>
+
+                              <button
+                                type="button"
+                                className="admin-button"
+                                disabled={soSaving}
+                                onClick={() => setSoRunOutPicker(false)}
+                                style={{ background: '#64748b', marginTop: 10 }}
+                              >
+                                CANCEL
+                              </button>
+                            </div>
+                          )}
+
+                          <p style={{ marginTop: 8, fontSize: 12, color: '#64748b' }}>
+                            WD = Wide | NB = No Ball | W = Wicket | D = Team Declared | BD = Batter Declared | Super Over: 6 balls or {SO_MAX_WICKETS} wickets
+                          </p>
+                        </>
+                      )}
+
+                      {/* SUPER OVER BALL HISTORY + EDIT */}
+                      {soHistoryRows.length > 0 && (
+                        <div style={{
+                          marginTop: 16, padding: 12, borderRadius: 8,
+                          background: '#ffffff', border: '1px solid #fde68a'
+                        }}>
+                          <h4 style={{ margin: '0 0 10px', color: '#92400e' }}>📋 SUPER OVER BALL HISTORY</h4>
+                          <div style={{ overflowX: 'auto' }}>
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Inn</th><th>Ball</th><th>Runs</th><th>Extra</th><th>Wicket</th><th>Action</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {[...soHistoryRows].reverse().map(ball => (
+                                  <tr key={ball.id}>
+                                    <td>{ball.inningsNumber}</td>
+                                    <td>{ball.displayNumber}</td>
+                                    <td>{ball.runs_scored}</td>
+                                    <td>{ball.extra_type || '-'}{ball.extra_runs ? ` (+${ball.extra_runs})` : ''}</td>
+                                    <td>
+                                      {ball.is_wicket
+                                        ? `${ball.wicket_type}${
+                                            ball.dismissed_player_id
+                                              ? ` (${players.find(p => p.id === ball.dismissed_player_id)?.name || ''})`
+                                              : ''
+                                          }`
+                                        : '-'}
+                                    </td>
+                                    <td>
+                                      <button type="button" onClick={() => startSoEditBall(ball)} disabled={soSaving}>EDIT</button>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          {soEditingBall && (
+                            <div style={{
+                              marginTop: 16, padding: 14,
+                              border: '2px solid #d97706', borderRadius: 10
+                            }}>
+                              <h4 style={{ margin: '0 0 8px' }}>Edit Super Over Ball</h4>
+                              <label>Batsman Runs</label>
+                              <input type="number" min="0" step="1" value={soEditRuns} onChange={e => setSoEditRuns(e.target.value)} />
+
+                              <label>Extra Type</label>
+                              <select value={soEditExtraType} onChange={e => setSoEditExtraType(e.target.value)}>
+                                <option value="">No Extra</option>
+                                <option value="Wide">Wide</option>
+                                <option value="No Ball">No Ball</option>
+                                <option value="Bye">Bye</option>
+                                <option value="Leg Bye">Leg Bye</option>
+                              </select>
+
+                              <label>Extra Runs</label>
+                              <input type="number" min="0" step="1" value={soEditExtraRuns} onChange={e => setSoEditExtraRuns(e.target.value)} />
+
+                              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 14 }}>
+                                <input type="checkbox" checked={soEditIsWicket} onChange={e => setSoEditIsWicket(e.target.checked)} />
+                                Wicket
+                              </label>
+
+                              {soEditIsWicket && (
+                                <>
+                                  <label>Wicket Type</label>
+                                  <select value={soEditWicketType} onChange={e => setSoEditWicketType(e.target.value)}>
+                                    {[
+                                      'Bowled', 'Caught', 'LBW', 'Run Out',
+                                      'Stumped', 'Hit Wicket', 'Retired Out'
+                                    ].map(type => <option key={type} value={type}>{type}</option>)}
+                                  </select>
+                                </>
+                              )}
+
+                              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 16 }}>
+                                <button className="admin-button" onClick={saveSoEditedBall} disabled={soSaving}>
+                                  {soSaving ? 'SAVING...' : 'SAVE CHANGES'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="admin-button"
+                                  onClick={cancelSoEditBall}
+                                  disabled={soSaving}
+                                  style={{ background: '#64748b' }}
+                                >
+                                  CANCEL
+                                </button>
+                              </div>
+
+                              {soEditMessage && <p style={{ fontWeight: 'bold', marginTop: 10 }}>{soEditMessage}</p>}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {soMessage && <p style={{ marginTop: 12, fontWeight: 'bold' }}>{soMessage}</p>}
                     </div>
                   )}
 
